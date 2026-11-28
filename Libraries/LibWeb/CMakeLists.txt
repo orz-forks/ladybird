@@ -306,6 +306,7 @@ set(SOURCES
     IndexedDB/RustIntegration.cpp
     Infra/JSON.cpp
     Internals/Internals.cpp
+    Internals/Parasol.cpp
     Internals/WebUI.cpp
     IntersectionObserver/IntersectionObserver.cpp
     Layout/LayoutRustBridge.cpp
