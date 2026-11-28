@@ -484,6 +484,11 @@ static void write_driver_manifest(ByteString const& path, StringView library_pat
     MUST(file->write_until_depleted(ByteString::formatted(R"({{"file_format_version": "1.0.0", "ICD": {{"library_path": "{}", "api_version": "1.3.0"}}}})", library_path)));
 }
 
+static void create_empty_file(ByteString const& path)
+{
+    (void)MUST(Core::File::open(path, Core::File::OpenMode::Write));
+}
+
 // The rules for the drivers that the manifests in a file or directory name, with the shader caches kept out of the
 // user's cache directory.
 static Vector<Sandbox::PathRule> gpu_driver_rules_for(TemporaryDirectory const& directory, ByteString const& manifests)
@@ -648,4 +653,20 @@ TEST_CASE(gpu_driver_paths_allow_no_driconf_for_a_driver_manifest_outside_a_mesa
 
     auto rules = gpu_driver_rules_for(directory, directory.path("share/other/icd.d"sv));
     EXPECT(!allows_reading(rules, directory.path("share/drirc.d"sv)));
+}
+
+TEST_CASE(gpu_driver_paths_allow_the_driconf_of_the_user_and_in_drirc_configdir)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "home"sv, "conf-a"sv, "conf-b"sv });
+    create_empty_file(directory.path("home/.drirc"sv));
+
+    ScopedEnvironmentVariable home { "HOME", directory.path("home"sv) };
+    ScopedEnvironmentVariable configuration_directories { "DRIRC_CONFIGDIR", ByteString::formatted("relative/conf:{}::{}:{}", directory.path("conf-a"sv), directory.path("conf-b"sv), directory.path("missing"sv)) };
+    auto rules = gpu_driver_rules_for(directory, directory.path("no-drivers"sv));
+    EXPECT(allows_reading(rules, directory.path("home/.drirc"sv)));
+    EXPECT(allows_reading(rules, directory.path("conf-a"sv)));
+    EXPECT(allows_reading(rules, directory.path("conf-b"sv)));
+    EXPECT(!allows_reading(rules, "relative/conf"sv));
+    EXPECT(!allows_reading(rules, directory.path("missing"sv)));
 }

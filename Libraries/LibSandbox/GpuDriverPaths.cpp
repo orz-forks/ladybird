@@ -411,6 +411,35 @@ static ErrorOr<void> add_gbm_backend_paths(Vector<PathRule>& paths, HashTable<By
     return {};
 }
 
+// Besides its own drirc.d, Mesa reads driconf from /etc/drirc and ~/.drirc, or from the directories in DRIRC_CONFIGDIR
+// instead of the first two. They hold what the administrator and the user chose, which the GPU process should follow as
+// every other program does.
+static ErrorOr<void> add_mesa_user_configuration_paths(Vector<PathRule>& paths)
+{
+    TRY(add_path_if_exists(paths, "/etc/drirc"sv, PathRule::Access::ReadOnly));
+
+    // NB: add_path_if_exists() fails on a path that we cannot stat for any reason but its absence, and a file of the
+    //     user's that we cannot read must not keep the GPU process from starting.
+    if (auto home = Core::Environment::get("HOME"sv); home.has_value() && home->starts_with('/')) {
+        auto user_configuration_path = LexicalPath::join(*home, ".drirc"sv).string();
+        if (!Core::System::stat(user_configuration_path).is_error())
+            TRY(add_path_if_exists(paths, user_configuration_path, PathRule::Access::ReadOnly));
+    }
+
+    auto configuration_directories = Core::Environment::get("DRIRC_CONFIGDIR"sv);
+    if (!configuration_directories.has_value())
+        return {};
+    for (auto directory : configuration_directories->split_view(':')) {
+        if (!directory.starts_with('/'))
+            continue;
+        auto metadata = Core::System::stat(directory);
+        if (metadata.is_error() || !S_ISDIR(metadata.value().st_mode))
+            continue;
+        TRY(add_path_if_exists(paths, directory, PathRule::Access::ReadOnly));
+    }
+    return {};
+}
+
 // A shader cache only makes the driver faster. If we cannot create or open its directory, for example because another
 // user owns it, we leave it out and the driver runs without its disk cache.
 static ErrorOr<void> add_shader_cache_path(Vector<PathRule>& paths, ByteString const& path)
@@ -487,6 +516,7 @@ ErrorOr<void> add_gpu_driver_paths(Vector<PathRule>& paths)
     HashTable<ByteString> visited;
     TRY(add_loader_manifest_paths(paths, visited));
     TRY(add_gbm_backend_paths(paths, visited));
+    TRY(add_mesa_user_configuration_paths(paths));
 
     // NB: GPU drivers read these while they set up and while they run. They used to do the setup before Landlock was in
     //     place, and in threads that it never confined.
