@@ -25,6 +25,7 @@
 #include <LibWeb/HTML/Scripting/ScriptRegistry.h>
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/Page/Page.h>
+#include <LibWebCommon/AppSettings.h>
 #include <LibWebCommon/Forward.h>
 #include <LibWebCommon/HTML/CrossProcessId.h>
 #include <LibWebCommon/HTML/FileFilter.h>
@@ -140,6 +141,9 @@ public:
     void did_execute_js_console_input(WebView::DebuggerValue const&);
     ErrorOr<WebView::DebuggerObjectProperties> console_object_properties(u64 object_id);
     void run_javascript(StringView js_source);
+    // What the embedder runs in each new top-level document before its own scripts, and the origins whose documents
+    // may post messages to it.
+    void set_app_settings(Vector<Web::InitScript>, Optional<Vector<Web::OriginPattern>> messaging_origins);
     // Runs source in the top-level document and answers with did_evaluate_javascript.
     void evaluate_javascript(u64 request_id, StringView source);
     void did_output_js_console_message(WebView::ConsoleOutput);
@@ -444,6 +448,8 @@ private:
     virtual void page_did_change_accessibility_tree() override;
     virtual void page_did_take_screenshot(Gfx::ShareableBitmap const& screenshot) override;
     virtual void received_message_from_web_ui(Utf16String const& name, JS::Value data) override;
+    virtual void page_did_make_new_document_ready_for_scripts(Web::DOM::Document&) override;
+    virtual void page_did_post_parasol_message(Web::DOM::Document const&, JsonValue) override;
     virtual void page_did_block_resource(URL::URL const&, StringView kind) override;
     virtual void page_did_start_network_request(u64 request_id, URL::URL const&, ByteString const&, Vector<HTTP::Header> const&, ReadonlyBytes, Optional<String>, String const& referrer_policy, bool is_navigation_request, Web::Fetch::Infrastructure::Request::Priority) override;
     virtual void page_did_receive_network_response_headers(u64 request_id, u32 status_code, Optional<String>, Vector<HTTP::Header> const&, Requests::CacheState) override;
@@ -497,6 +503,9 @@ private:
     HashMap<u64, GC::Ref<GC::Function<void()>>> m_pending_webdriver_mouse_events;
     u64 m_next_webdriver_mouse_event_request_id { 0 };
     RefPtr<WebUIConnection> m_web_ui;
+
+    Vector<Web::InitScript> m_init_scripts;
+    Optional<Vector<Web::OriginPattern>> m_messaging_origins;
 
     // Weak, since the page can stop showing a document here without showing another, when another process hosts the
     // tab's next document.

@@ -876,6 +876,7 @@ namespace Web::Internals {
 
 class Internals;
 class InternalGamepad;
+class Parasol;
 class WebUI;
 
 }

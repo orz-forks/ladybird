@@ -257,6 +257,7 @@ private:
     virtual void did_describe_owners_of_visual_context_nodes(u64 structural_epoch, Vector<u32> spatial_node_indices, Vector<u32> effect_node_indices, Vector<String> owners) override;
     virtual void did_get_selected_text(u64 request_id, ByteString selection) override;
     virtual void did_evaluate_javascript(u64 request_id, Optional<JsonValue> value, Optional<String> error) override;
+    virtual void did_post_parasol_message(Web::HTML::CrossProcessId document_id, JsonValue data) override;
     virtual void did_get_selected_text_for_lookup(u64 request_id, Optional<DictionaryLookup> lookup) override;
     virtual void did_select_word_for_dictionary_lookup(u64 request_id, bool selected) override;
     virtual void did_cut_selected_text(u64 request_id, ByteString selection) override;

@@ -189,6 +189,7 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_cut_selected_text(Web::PageId page_id, u64 request_id, ByteString selection) =|
 
     did_evaluate_javascript(Web::PageId page_id, u64 request_id, Optional<JsonValue> value, Optional<String> error) =|
+    did_post_parasol_message(Web::PageId page_id, Web::HTML::CrossProcessId document_id, JsonValue data) =|
 
     did_change_favicon(Web::PageId page_id, Gfx::ShareableBitmap favicon) =|
 

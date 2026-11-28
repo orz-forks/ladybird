@@ -1,0 +1,5 @@
+// What parasol gives the top-level documents of the origins the embedder of a view lets post messages to it.
+[Exposed=Nobody]
+interface Parasol {
+    undefined postMessage(any data);
+};

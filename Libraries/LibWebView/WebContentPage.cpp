@@ -1336,6 +1336,25 @@ void WebContentPage::did_evaluate_javascript(u64 request_id, Optional<JsonValue>
     view().did_evaluate_javascript({}, *this, request_id, move(value), move(error));
 }
 
+// NB: Whatever the process says, only the top-level document the view displays, of an origin the view's embedder lets
+//     post messages, may post to the embedder.
+void WebContentPage::did_post_parasol_message(Web::HTML::CrossProcessId document_id, JsonValue data)
+{
+    if (!displays_tab())
+        return;
+    auto& traversable = this->traversable();
+    if (traversable.active_document().id() != document_id || !hosts_active_document_of(traversable))
+        return;
+
+    auto const& url = traversable.active_document_url();
+    auto const& messaging_origins = view().app_settings().messaging_origins;
+    if (url.scheme() != "http"sv && url.scheme() != "https"sv)
+        return;
+    if (!messaging_origins.has_value() || !Web::any_matches(*messaging_origins, url))
+        return;
+    view().did_post_parasol_message({}, url.origin(), move(data));
+}
+
 void WebContentPage::did_get_selected_text_for_lookup(u64 request_id, Optional<DictionaryLookup> lookup)
 {
 

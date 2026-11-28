@@ -1098,6 +1098,12 @@ public:
 
     virtual void received_message_from_web_ui([[maybe_unused]] Utf16String const& name, [[maybe_unused]] JS::Value data) { }
 
+    // A new document of the top-level traversable became active, and its page's own scripts are about to run. What
+    // the embedder runs in every page runs here.
+    virtual void page_did_make_new_document_ready_for_scripts([[maybe_unused]] DOM::Document& document) { }
+    // The page's top-level document posted a message to the embedder, as JSON.
+    virtual void page_did_post_parasol_message([[maybe_unused]] DOM::Document const& document, [[maybe_unused]] JsonValue data) { }
+
     virtual bool is_headless() const = 0;
 
     virtual bool is_svg_page_client() const { return false; }

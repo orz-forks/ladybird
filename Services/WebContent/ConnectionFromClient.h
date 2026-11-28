@@ -298,6 +298,7 @@ private:
 
     virtual void js_console_input(Web::PageId page_id, String) override;
     virtual void run_javascript(Web::PageId page_id, String) override;
+    virtual void set_app_settings(Web::PageId page_id, Vector<Web::InitScript>, Optional<Vector<Web::OriginPattern>> messaging_origins) override;
     virtual void evaluate_javascript(Web::PageId page_id, u64 request_id, String source) override;
 
     virtual void did_open_dialog_in_another_process(Web::PageId page_id, Web::Page::PendingDialog dialog, Utf16String message) override;

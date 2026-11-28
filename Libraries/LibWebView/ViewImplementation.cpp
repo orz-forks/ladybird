@@ -1007,7 +1007,16 @@ void ViewImplementation::load_html(StringView html)
 
 void ViewImplementation::set_app_settings(Web::AppSettings settings)
 {
+    auto pages_need_settings = m_app_settings.init_scripts != settings.init_scripts || m_app_settings.messaging_origins != settings.messaging_origins;
     m_app_settings = move(settings);
+    if (pages_need_settings && has_traversable())
+        traversable().for_each_hosting_page([&](WebContentPage& page) { send_app_settings_to_page(page); });
+}
+
+void ViewImplementation::send_app_settings_to_page(WebContentPage& page) const
+{
+    if (page.is_open())
+        page.async_set_app_settings(m_app_settings.init_scripts, m_app_settings.messaging_origins);
 }
 
 bool ViewImplementation::allows_top_level_navigation(URL::URL const& url) const
@@ -1057,6 +1066,12 @@ void ViewImplementation::end_pending_javascript_evaluations()
         if (on_evaluate_javascript_result)
             on_evaluate_javascript_result(evaluation.key, {}, {}, EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
     }
+}
+
+void ViewImplementation::did_post_parasol_message(Badge<WebContentPage>, URL::Origin const& origin, JsonValue data)
+{
+    if (on_page_message)
+        on_page_message(origin, data);
 }
 
 void ViewImplementation::did_request_certificate_warning(Badge<WebContentPage>, URL::URL const& url, Web::HTML::CrossProcessId document_state_id)
@@ -4302,6 +4317,8 @@ void ViewImplementation::prepare_page_for_navigable(WebContentPage& page)
     Application::the().apply_view_options({}, *this, page);
     send_force_dark(page);
     send_preferences_to_page(page);
+    if (!m_app_settings.init_scripts.is_empty() || m_app_settings.messaging_origins.has_value())
+        send_app_settings_to_page(page);
     if (auto screens = screen_rects(); screens.has_value())
         send_screen_rects_to_page(page, *screens);
 }

@@ -10,6 +10,7 @@
 #include <AK/JsonObjectSerializer.h>
 #include <AK/JsonValue.h>
 #include <AK/Math.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/Utf16FlyString.h>
 #include <AK/Utf16String.h>
 #include <AK/Utf16StringBuilder.h>
@@ -29,6 +30,8 @@
 #include <LibMedia/Sinks/AudioOutputFactory.h>
 #include <LibMediaClient/RemotePlaybackManager.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
+#include <LibWeb/Bindings/Wrappable.h>
+#include <LibWeb/Bindings/WrapperWorld.h>
 #include <LibWeb/CSS/StyleScope.h>
 #include <LibWeb/CSS/StyleSheetIdentifier.h>
 #include <LibWeb/CSS/StyleSheetImport.h>
@@ -59,6 +62,7 @@
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/TextDirectiveGenerator.h>
 #include <LibWeb/HTML/Window.h>
+#include <LibWeb/Internals/Parasol.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
 #include <LibWeb/Infra/SerializedURL.h>
 #include <LibWeb/InvalidateDisplayList.h>
@@ -2837,6 +2841,73 @@ static GC::Ptr<Web::DOM::Document> hosted_top_level_document(Web::Page& page)
     if (!traversable->is_top_level_traversable())
         return {};
     return traversable->active_document();
+}
+
+// NB: about:blank, where an embedder's allowlist always lets a view go, is no page of the embedder's choosing.
+static bool url_is_from(ReadonlySpan<Web::OriginPattern> patterns, URL::URL const& url)
+{
+    if (url.scheme() != "http"sv && url.scheme() != "https"sv)
+        return false;
+    return Web::any_matches(patterns, url);
+}
+
+static JS::PropertyKey const& parasol_property()
+{
+    static NeverDestroyed<JS::PropertyKey> property { "parasol"_utf16_fly_string };
+    return *property;
+}
+
+static void set_parasol_object(Web::DOM::Document& document, bool present)
+{
+    if (!document.window())
+        return;
+    auto& realm = document.relevant_settings_object().realm();
+    auto& global = realm.global_object();
+    if (present) {
+        auto& window = Web::HTML::relevant_window(global);
+        global.define_direct_property(parasol_property(), Web::Bindings::wrap(Web::Bindings::host_defined_wrapper_world(realm), realm, Web::Internals::Parasol::create(window)), JS::default_attributes);
+        return;
+    }
+    (void)global.internal_delete(parasol_property());
+}
+
+void PageClient::set_app_settings(Vector<Web::InitScript> init_scripts, Optional<Vector<Web::OriginPattern>> messaging_origins)
+{
+    auto was_messaging = m_messaging_origins;
+    m_init_scripts = move(init_scripts);
+    m_messaging_origins = move(messaging_origins);
+
+    // Messaging starts and stops at once, while scripts run from the next document on.
+    auto document = hosted_top_level_document(page());
+    if (!document || !document->ready_to_run_scripts())
+        return;
+    auto had_object = was_messaging.has_value() && url_is_from(*was_messaging, document->url());
+    auto has_object = m_messaging_origins.has_value() && url_is_from(*m_messaging_origins, document->url());
+    if (had_object != has_object)
+        set_parasol_object(*document, has_object);
+}
+
+void PageClient::page_did_make_new_document_ready_for_scripts(Web::DOM::Document& document)
+{
+    auto const& url = document.url();
+    if (m_messaging_origins.has_value() && url_is_from(*m_messaging_origins, url))
+        set_parasol_object(document, true);
+
+    // NB: A script may spin the event loop, in which the settings may change, so they are copied.
+    auto init_scripts = m_init_scripts;
+    auto& settings = document.relevant_settings_object();
+    for (auto const& init_script : init_scripts) {
+        if (!url_is_from(init_script.origins, url))
+            continue;
+        // NB: Running the script reports what it throws, as WebDriver BiDi's preload scripts, which run here too, do.
+        auto script = Web::HTML::ClassicScript::create("(parasol init script)", Utf16String::from_utf8(init_script.source), settings, settings.api_base_url());
+        (void)script->run();
+    }
+}
+
+void PageClient::page_did_post_parasol_message(Web::DOM::Document const& document, JsonValue data)
+{
+    client().async_did_post_parasol_message(m_id, document.id(), move(data));
 }
 
 // What a script threw, or a promise was rejected with, as a person would read it. The JSON clone of an Error is an

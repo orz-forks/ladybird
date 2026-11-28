@@ -3754,6 +3754,12 @@ void ConnectionFromClient::run_javascript(Web::PageId page_id, String js_source)
         page->run_javascript(js_source);
 }
 
+void ConnectionFromClient::set_app_settings(Web::PageId page_id, Vector<Web::InitScript> init_scripts, Optional<Vector<Web::OriginPattern>> messaging_origins)
+{
+    if (auto page = this->page(page_id); page.has_value())
+        page->set_app_settings(move(init_scripts), move(messaging_origins));
+}
+
 void ConnectionFromClient::evaluate_javascript(Web::PageId page_id, u64 request_id, String source)
 {
     if (auto page = this->page(page_id); page.has_value()) {

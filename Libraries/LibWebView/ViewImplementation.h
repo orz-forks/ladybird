@@ -325,6 +325,7 @@ public:
     static constexpr u8 EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED = 2;
     void evaluate_javascript(u64 request_id, String source);
     void did_evaluate_javascript(Badge<WebContentPage>, WebContentPage&, u64 request_id, Optional<JsonValue> value, Optional<String> error);
+    void did_post_parasol_message(Badge<WebContentPage>, URL::Origin const&, JsonValue data);
 
     void reload(BypassCache = BypassCache::No);
     void reload_for_webdriver_bidi(BypassCache, Utf16String navigation_id);
@@ -725,6 +726,7 @@ public:
     Function<void(Utf16String const& message)> on_request_set_prompt_text;
     Function<void()> on_before_browser_initiated_navigation;
     Function<void(URL::URL const&, Web::HTML::UserNavigationInvolvement)> on_navigation_blocked;
+    Function<void(URL::Origin const&, JsonValue const&)> on_page_message;
     Function<void(u64 request_id, Optional<JsonValue> const& value, Optional<String> const& error, u8 error_kind)> on_evaluate_javascript_result;
     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
     Function<void()> on_request_accept_dialog;
@@ -1007,6 +1009,7 @@ protected:
     void request_context_menu_dictionary_lookup(Function<void(Optional<DictionaryLookup> const&)> on_complete);
     NonnullRefPtr<Core::Promise<bool>> select_word_for_dictionary_lookup(Gfx::IntPoint widget_position);
     void reject_pending_selection_requests();
+    void send_app_settings_to_page(WebContentPage&) const;
     void end_pending_javascript_evaluations();
 
     Web::AppSettings m_app_settings;

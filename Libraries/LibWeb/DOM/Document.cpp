@@ -8382,6 +8382,10 @@ void Document::update_for_history_step_application(NonnullRefPtr<HTML::SessionHi
         if (!scrolling_blocked_in_new_document)
             try_to_scroll_to_the_fragment(allow_text_directive_scroll);
 
+        // AD-HOC: The embedder's scripts for a top-level document run once it is active, and before its own may run.
+        if (auto navigable = this->navigable(); navigable && navigable->is_top_level_traversable())
+            page().client().page_did_make_new_document_ready_for_scripts(*this);
+
         // 4. At this point scripts may run for the newly-created document document.
         set_ready_to_run_scripts();
     }
