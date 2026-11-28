@@ -1022,10 +1022,15 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
         });
         if updated {
             self.core.request_layer_plan(message.context_id);
-        } else {
+            return Ok(());
+        }
+        let is_first_dropped_for_tree = self.core.update_context(message.context_id, |context| {
+            context.note_dropped_scroll_state(message.visual_context_tree_structural_epoch)
+        });
+        if is_first_dropped_for_tree {
             let _ = writeln!(
                 std::io::stderr(),
-                "Compositor: Dropping scroll state update built for another visual context tree (epoch {})",
+                "Compositor: Dropping scroll state updates built for another visual context tree (epoch {}); later ones built for it go unreported",
                 message.visual_context_tree_structural_epoch
             );
         }
