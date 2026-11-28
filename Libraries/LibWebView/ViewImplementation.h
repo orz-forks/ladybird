@@ -864,6 +864,7 @@ protected:
     void update_compositor_display_metadata(WebContentPage&);
 
     explicit ViewImplementation(IsPrivate = IsPrivate::No);
+    explicit ViewImplementation(NonnullRefPtr<BrowsingSession>);
 
     void set_owner_view(ViewImplementation& owner_view);
 
