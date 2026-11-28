@@ -113,6 +113,14 @@ public:
     // RequestServer is left then, nothing is likely to need that server soon, so it is retired right away.
     void retire_without_delay_once_disconnected(int client_id);
 
+    size_t instance_count_of_session(BrowsingSession const&) const;
+    // Every RequestServer of the session exits once its clients are gone, and none is handed out again.
+    void retire_instances_of_session(BrowsingSession const&);
+
+    // Whether the session's RequestServers keep a cache on disk: those of a private session or a temporary container
+    // keep nothing there.
+    static bool session_keeps_disk_cache(BrowsingSession const&);
+
 private:
     ErrorOr<NonnullRefPtr<RequestServerInstance>> launch(NonnullRefPtr<BrowsingSession>, Optional<Utf16String> site);
     ErrorOr<void> launch_process(RequestServerInstance&);
@@ -122,7 +130,7 @@ private:
     void retire_idle_instances();
 
     ByteString sites_directory() const;
-    ByteString cache_path_for_site(Utf16String const& site) const;
+    ByteString cache_path_for_site(BrowsingSession const&, Utf16String const& site) const;
     ByteBuffer load_or_create_site_cache_key() const;
     bool is_live_cache_path(ByteString const&) const;
     Vector<ByteString> dormant_site_cache_paths();

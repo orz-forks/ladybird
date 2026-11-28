@@ -56,6 +56,10 @@ public:
     IsPrivate is_private() const { return m_is_private; }
     void set_is_private(IsPrivate is_private) { m_is_private = is_private; }
 
+    // The container of the session the process serves, for one that serves a single session.
+    Optional<String> const& container() const { return m_container; }
+    void set_container(Optional<String> container) { m_container = move(container); }
+
     Optional<Utf16String> const& title() const { return m_title; }
     void set_title(Optional<Utf16String> title) { m_title = move(title); }
 
@@ -125,6 +129,7 @@ private:
     u64 m_child_id { 0 };
     ProcessType m_type;
     IsPrivate m_is_private { IsPrivate::No };
+    Optional<String> m_container;
     Optional<Utf16String> m_title;
     Optional<URL::URL> m_site_url;
     Optional<u64> m_owner_child_id;

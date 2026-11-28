@@ -135,6 +135,7 @@ public:
     static ImageDecoderManager& image_decoder_manager() { return *the().m_image_decoder_manager; }
     // The UI process's own client of the session's RequestServer with no site.
     static ErrorOr<NonnullRefPtr<Requests::RequestClient>> request_server_client(IsPrivate = IsPrivate::No);
+    static ErrorOr<NonnullRefPtr<Requests::RequestClient>> request_server_client(BrowsingSession&);
     // The control connection of the default session's RequestServer with no site.
     static Requests::RequestControlClient& request_server_control_client();
 
@@ -221,6 +222,18 @@ public:
     static BrowsingSession& default_session() { return *the().m_default_session; }
 
     static NonnullRefPtr<BrowsingSession> session_for_new_view(IsPrivate);
+
+    // The session of a container's views. A container has one session at a time: it begins when the container is next
+    // asked for, and ends once the container's views, processes and downloads are gone, when its RequestServers exit
+    // too. A temporary container's site data goes with its session.
+    static NonnullRefPtr<BrowsingSession> session_for_container(String const& container);
+    // What the container's sessions begin with from now on.
+    void set_container_settings(String const& container, ContainerSettings);
+    // Forgets the container's cookies, storage, HSTS policies, site permissions and certificate exceptions, and leaves
+    // its disk cache behind.
+    void clear_container_data(String const& container);
+    // Something that held the container's session let go of it, which may leave nothing but its RequestServers.
+    void container_session_may_have_ended(String const& container);
 
     // Whether the windows and tabs of this run are kept for the next one. A headless run, a browser that WebDriver drives,
     // and one that logs process statistics never join a browser already running on their profile, so they keep none.
@@ -726,6 +739,13 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     HashMap<int, WeakPtr<BrowsingSession>> m_request_server_client_sessions;
+
+    HashMap<String, ContainerSettings> m_container_settings;
+    // Each container's session while it lasts. Its RequestServers keep it, so the application ends it.
+    HashMap<String, WeakPtr<BrowsingSession>> m_container_sessions;
+    ByteString container_directory(StringView container) const;
+    ErrorOr<void> set_up_container_session(BrowsingSession&);
+    void for_each_container_session(Function<void(BrowsingSession&)> const&) const;
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.
     HashTable<int> m_unrestricted_request_server_clients;

@@ -169,6 +169,8 @@ ViewImplementation::~ViewImplementation()
     // location in every view that shows the site, and this one is on its way out.
     all_views().remove(m_view_id);
     session().permission_manager->remove_view(view_id());
+    if (auto const& container = session().container(); container.has_value() && Application::is_initialized())
+        Application::the().container_session_may_have_ended(*container);
     if (m_top_level_traversable) {
         m_top_level_traversable->clear_ongoing_navigation();
         update_state_of_discarded_tab();
@@ -6025,16 +6027,16 @@ void ViewImplementation::download_url(URL::URL const& url, PromptForPath prompt_
 
     if (prompt_for_path == PromptForPath::No) {
         if (auto download_path = Application::the().default_path_for_downloaded_file(suggested_filename); !download_path.is_error())
-            Application::the().file_downloader().download_file(is_private(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No);
+            Application::the().file_downloader().download_file(session(), url, download_path.release_value(), FileDownloader::MayReplaceDestination::No);
         return;
     }
 
-    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([is_private = is_private(), url](auto const& download_path) {
+    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([session = m_session, url](auto const& download_path) {
         // NB: A file at a path the user chose was there when the user chose to replace it, as saving asks before replacing.
         auto may_replace_destination = FileSystem::exists(download_path.string())
             ? FileDownloader::MayReplaceDestination::Yes
             : FileDownloader::MayReplaceDestination::No;
-        Application::the().file_downloader().download_file(is_private, url, download_path, may_replace_destination);
+        Application::the().file_downloader().download_file(*session, url, download_path, may_replace_destination);
     });
 }
 

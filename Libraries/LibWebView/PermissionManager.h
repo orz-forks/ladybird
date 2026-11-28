@@ -55,7 +55,8 @@ public:
 
 // Every permission decision of one browsing session, keyed by the top-level origin it was made for. The ordinary
 // session's decisions persist in a file; a private session's live in memory only, and it also honors every block the
-// ordinary session holds.
+// ordinary session holds. A container's session decides apart from the ordinary one, in a file of its own unless the
+// container is temporary.
 class WEBVIEW_API PermissionManager final
     : public PermissionManagerObserver
     , public Weakable<PermissionManager> {
@@ -67,6 +68,9 @@ public:
 
     static NonnullOwnPtr<PermissionManager> create_for_ordinary_session(ByteString persistence_path);
     static NonnullOwnPtr<PermissionManager> create_for_private_session(PermissionManager& ordinary_session);
+    // A container's session keeps decisions of its own, which persist unless no path is given, and takes only its
+    // defaults from the ordinary session, none of its decisions.
+    static NonnullOwnPtr<PermissionManager> create_for_container_session(Optional<ByteString> persistence_path, PermissionManager& ordinary_session);
 
     virtual ~PermissionManager() override;
 
@@ -81,6 +85,8 @@ public:
     // An empty decision returns the site to asking.
     void set_decision(Web::Permissions::PermissionName, URL::Origin const& top_level_origin, Optional<PermissionDecision>);
     void reset_origin(URL::Origin const& top_level_origin);
+    // Returns every site to asking, and forgets what the user dismissed.
+    void reset_all_origins();
     void record_prompt_outcome(Web::Permissions::PermissionName, URL::Origin const& top_level_origin, Web::Permissions::PromptOutcome);
 
     // Each view reports the origin of the top-level document it shows, and if it's visible; one-time grants end by these.
@@ -156,9 +162,10 @@ private:
     void persist() const;
 
     Optional<ByteString> m_persistence_path;
-    // The ordinary session's manager, which a private session's reads its inherited blocks and defaults from. Weak,
-    // since the two sessions are torn down in no set order.
+    // The ordinary session's manager, which a private session's reads its inherited blocks and defaults from, and a
+    // container session's its defaults. Weak, since the sessions are torn down in no set order.
     WeakPtr<PermissionManager> m_ordinary_session;
+    bool m_honors_ordinary_session_blocks { true };
 
     Vector<Entry> m_entries;
     HashMap<u64, ViewPresence> m_views;

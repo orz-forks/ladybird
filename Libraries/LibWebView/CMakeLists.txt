@@ -21,6 +21,7 @@ set(SOURCES
     BrowserProcess.cpp
     CompositorClient.cpp
     CompositorPresentationClient.cpp
+    ContainerSettings.cpp
     CookieJar.cpp
     CrashReport.cpp
     CrashReportDiagnostics.cpp

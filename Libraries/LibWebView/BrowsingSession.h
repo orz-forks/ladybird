@@ -6,16 +6,21 @@
 
 #pragma once
 
+#include <AK/Badge.h>
+#include <AK/ByteBuffer.h>
 #include <AK/ByteString.h>
 #include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/Optional.h>
 #include <AK/OwnPtr.h>
 #include <AK/RefCounted.h>
+#include <AK/String.h>
 #include <AK/Time.h>
 #include <AK/Types.h>
 #include <AK/Vector.h>
 #include <AK/Weakable.h>
 #include <LibRequests/CertificateError.h>
+#include <LibWebView/ContainerSettings.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
 
@@ -27,18 +32,35 @@ enum class IsPrivate : u8 {
 };
 
 // The ordinary session lives as long as the application. A private one is owned by its views and content processes,
-// and everything else holds it weakly, so nothing outliving them can bring one back.
+// and everything else holds it weakly, so nothing outliving them can bring one back. A container's session is owned
+// like a private one, and also by its RequestServers, which the application retires once nothing else holds it.
 class WEBVIEW_API BrowsingSession
     : public RefCounted<BrowsingSession>
     , public Weakable<BrowsingSession> {
 public:
     static NonnullRefPtr<BrowsingSession> create(IsPrivate);
+    // NB: The application fills in what the container keeps its site data in.
+    static NonnullRefPtr<BrowsingSession> create_for_container(String container, ContainerSettings);
     ~BrowsingSession();
 
+    // A container's session is not private: its history, downloads and crash reports are kept as those of the
+    // ordinary session are. Only its site data is its own.
     IsPrivate is_private() const { return m_is_private; }
 
     // No two sessions of the application share an ID.
     u64 id() const { return m_id; }
+
+    // The container whose site data the session holds, if any.
+    Optional<String> const& container() const { return m_container; }
+    // The container's settings as they are now, which the application updates while the session lives.
+    ContainerSettings const& container_settings() const { return m_container_settings; }
+    void set_container_settings(Badge<Application>, ContainerSettings settings) { m_container_settings = move(settings); }
+    // Whether the container was temporary when the session began, so that it keeps nothing on disk. A change to the
+    // container's settings only applies to its next session.
+    bool is_temporary_container() const { return m_is_temporary_container; }
+    // Names the cache directories of the container's sites, besides the key of the ordinary session's. Empty for a
+    // session that keeps no disk cache of its own.
+    ByteBuffer container_cache_key;
 
     // NB: Null for the ordinary session until Application fills these in during startup.
     OwnPtr<CookieJar> cookie_jar;
@@ -74,6 +96,9 @@ private:
 
     u64 m_id { 0 };
     IsPrivate m_is_private { IsPrivate::No };
+    Optional<String> m_container;
+    ContainerSettings m_container_settings;
+    bool m_is_temporary_container { false };
 };
 
 }

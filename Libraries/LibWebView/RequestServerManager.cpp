@@ -121,7 +121,7 @@ void RequestServerManager::for_each_instance(Function<IterationDecision(RequestS
 
 ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::launch(NonnullRefPtr<BrowsingSession> session, Optional<Utf16String> site)
 {
-    auto cache_path = site.has_value() ? cache_path_for_site(*site) : Application::request_server_options().cache_path;
+    auto cache_path = site.has_value() ? cache_path_for_site(*session, *site) : Application::request_server_options().cache_path;
     auto instance = adopt_ref(*new RequestServerInstance(session, move(site), move(cache_path)));
     TRY(launch_process(*instance));
     m_instances.append(instance);
@@ -132,12 +132,15 @@ ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::launch(Nonnu
 
 ErrorOr<void> RequestServerManager::launch_process(RequestServerInstance& instance)
 {
-    // Private sessions keep nothing on disk. Every RequestServer of a session would open the same cache otherwise.
-    // A site's responses only pass through the RequestServer with no site on their way to the site's own.
-    auto is_private = instance.session().is_private();
-    auto keeps_disk_cache = is_private == IsPrivate::No && (instance.site().has_value() || !uses_site_request_servers());
+    // Private sessions and temporary containers keep nothing on disk. Every RequestServer of a session would open the
+    // same cache otherwise. A site's responses only pass through the RequestServer with no site on their way to the
+    // site's own. A container's RequestServer with no site would use the ordinary session's cache, so without
+    // RequestServers for sites, a container keeps no cache at all.
+    auto const& session = instance.session();
+    auto keeps_disk_cache = session_keeps_disk_cache(session)
+        && (instance.site().has_value() || (!uses_site_request_servers() && !session.container().has_value()));
     auto disk_cache_mode = keeps_disk_cache ? Application::request_server_options().http_disk_cache_mode : HTTPDiskCacheMode::Disabled;
-    auto control_client = TRY(launch_request_server_process(instance.cache_path(), instance.site(), is_private, disk_cache_mode));
+    auto control_client = TRY(launch_request_server_process(instance.cache_path(), instance.site(), session, disk_cache_mode));
 
     auto weak_instance = instance.make_weak_ptr();
     control_client->on_client_disconnected = [weak_instance](int client_id) {
@@ -266,8 +269,31 @@ void RequestServerManager::retire(RequestServerInstance& instance)
     // The process exits once its last client is gone; dropping the control connection and the UI client sees to that.
     m_instances.remove_first_matching([&](auto const& candidate) { return candidate.ptr() == &instance; });
 
-    if (m_dormant_site_caches.has_value() && instance.site().has_value() && instance.session().is_private() == IsPrivate::No && !is_live_cache_path(instance.cache_path()))
+    if (m_dormant_site_caches.has_value() && instance.site().has_value() && session_keeps_disk_cache(instance.session()) && !is_live_cache_path(instance.cache_path()))
         m_dormant_site_caches->set(instance.cache_path(), { .last_use = UnixDateTime::now(), .size = instance.m_disk_cache_size });
+}
+
+size_t RequestServerManager::instance_count_of_session(BrowsingSession const& session) const
+{
+    size_t count = 0;
+    for (auto const& instance : m_instances) {
+        if (&instance->session() == &session)
+            ++count;
+    }
+    return count;
+}
+
+void RequestServerManager::retire_instances_of_session(BrowsingSession const& session)
+{
+    for (auto& instance : Vector { m_instances }) {
+        if (&instance->session() == &session)
+            retire(*instance);
+    }
+}
+
+bool RequestServerManager::session_keeps_disk_cache(BrowsingSession const& session)
+{
+    return session.is_private() == IsPrivate::No && !session.is_temporary_container();
 }
 
 void RequestServerManager::retire_idle_instances()
@@ -357,11 +383,14 @@ ByteString RequestServerManager::sites_directory() const
 }
 
 // The sandbox of a RequestServer does not stop it from asking whether a path exists, so a name that it could work out
-// itself would tell it which other sites the user has visited.
-ByteString RequestServerManager::cache_path_for_site(Utf16String const& site) const
+// itself would tell it which other sites the user has visited. A container's sites have caches of their own, named with
+// the container's key as well, which changes when the container's data is cleared.
+ByteString RequestServerManager::cache_path_for_site(BrowsingSession const& session, Utf16String const& site) const
 {
     auto site_bytes = site.to_byte_string();
-    auto digest = MUST(Crypto::Authentication::hmac(Crypto::Hash::HashKind::SHA256, m_site_cache_key, site_bytes.bytes()));
+    auto message = MUST(ByteBuffer::copy(session.container_cache_key.bytes()));
+    message.append(site_bytes.bytes());
+    auto digest = MUST(Crypto::Authentication::hmac(Crypto::Hash::HashKind::SHA256, m_site_cache_key, message.bytes()));
     return LexicalPath::join(sites_directory(), encode_hex(digest.bytes())).string();
 }
 
@@ -391,11 +420,11 @@ ByteBuffer RequestServerManager::load_or_create_site_cache_key() const
     return key;
 }
 
-// Private sessions keep nothing in the cache directories of their RequestServers.
+// Private sessions and temporary containers keep nothing in the cache directories of their RequestServers.
 bool RequestServerManager::is_live_cache_path(ByteString const& path) const
 {
     return any_of(m_instances, [&](auto const& instance) {
-        return instance->session().is_private() == IsPrivate::No && instance->cache_path() == path;
+        return session_keeps_disk_cache(instance->session()) && instance->cache_path() == path;
     });
 }
 

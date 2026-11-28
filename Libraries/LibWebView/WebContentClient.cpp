@@ -235,6 +235,9 @@ WebContentClient::~WebContentClient()
     WorkerAgentManager::the().remove_web_content_owner(*this);
     GamepadManager::the().client_disconnected(*this);
     clients().remove(this);
+    // NB: The application lets go of its clients as it is torn down, when nothing is left to end.
+    if (auto const& container = m_session->container(); container.has_value() && Application::is_initialized())
+        Application::the().container_session_may_have_ended(*container);
 }
 
 Optional<WebContentClient&> WebContentClient::client_for_compositor_context_id(Web::CompositorContextId context_id)

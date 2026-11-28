@@ -111,6 +111,12 @@ struct FileDownloader::ActiveDownload {
     {
     }
 
+    ~ActiveDownload()
+    {
+        if (container_session && Application::is_initialized())
+            Application::the().container_session_may_have_ended(*container_session->container());
+    }
+
     Vector<Segment> segments;
     Function<void()> on_cancel;
     RefPtr<AdoptedResponseObserver> response_observer;
@@ -138,6 +144,10 @@ struct FileDownloader::ActiveDownload {
     bool restored_from_disk { false };
     // Whether the user chose to replace a file at the destination.
     bool may_replace_destination { false };
+
+    // A download of a container makes its own requests in the container's session, with its cookies and through its
+    // proxy, and keeps the session and its RequestServers until it is over.
+    RefPtr<BrowsingSession> container_session;
 
     u8 restart_count { 0 };
     u64 last_request_generation { 0 };
@@ -213,9 +223,28 @@ static String status_to_error_string(Optional<Requests::NetworkError> const& net
     return MUST(String::formatted("Received error response code {} while downloading file", *response_code));
 }
 
+// Only a container's session is kept with a download: the ordinary and the private one are whatever is current when the
+// download makes a request, as they were before there were containers.
+static RefPtr<BrowsingSession> container_session_of(BrowsingSession& session)
+{
+    if (session.container().has_value())
+        return session;
+    return nullptr;
+}
+
 u64 FileDownloader::download_file(IsPrivate is_private, URL::URL const& url, LexicalPath destination, MayReplaceDestination may_replace_destination)
 {
-    auto download_id = start_download(is_private, url, move(destination), {}, may_replace_destination);
+    return download_file_in_session(is_private, nullptr, url, move(destination), may_replace_destination);
+}
+
+u64 FileDownloader::download_file(BrowsingSession& session, URL::URL const& url, LexicalPath destination, MayReplaceDestination may_replace_destination)
+{
+    return download_file_in_session(session.is_private(), container_session_of(session), url, move(destination), may_replace_destination);
+}
+
+u64 FileDownloader::download_file_in_session(IsPrivate is_private, RefPtr<BrowsingSession> container_session, URL::URL const& url, LexicalPath destination, MayReplaceDestination may_replace_destination)
+{
+    auto download_id = start_download_in_session(is_private, move(container_session), url, move(destination), {}, may_replace_destination);
     auto* active = active_download(download_id);
     if (!active)
         return download_id;
@@ -242,7 +271,7 @@ void FileDownloader::start_download_request(u64 download_id, URL::URL const& url
     auto request_headers = HTTP::HeaderList::create();
     request_headers->set({ "User-Agent"sv, Web::default_user_agent });
 
-    auto client = Application::request_server_client(download->is_private);
+    auto client = active->container_session ? Application::request_server_client(*active->container_session) : Application::request_server_client(download->is_private);
     if (client.is_error()) {
         fail_download(download_id, MUST(String::formatted("Unable to launch RequestServer: {}", client.error())));
         return;
@@ -289,12 +318,24 @@ void FileDownloader::follow_download_redirect(u64 download_id, HTTP::HeaderList 
 u64 FileDownloader::adopt_download(IsPrivate is_private, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, int owner_client_id, ReadonlyBytes initial_data,
     ResponseFinished on_response_finished)
 {
+    return adopt_download_in_session(is_private, nullptr, url, move(destination), total_size, same_site_context, request_server_client_id, request_server_request_id, owner_client_id, initial_data, move(on_response_finished));
+}
+
+u64 FileDownloader::adopt_download(BrowsingSession& session, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, int owner_client_id, ReadonlyBytes initial_data,
+    ResponseFinished on_response_finished)
+{
+    return adopt_download_in_session(session.is_private(), container_session_of(session), url, move(destination), total_size, same_site_context, request_server_client_id, request_server_request_id, owner_client_id, initial_data, move(on_response_finished));
+}
+
+u64 FileDownloader::adopt_download_in_session(IsPrivate is_private, RefPtr<BrowsingSession> container_session, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, HTTP::Cookie::SameSiteContext same_site_context, int request_server_client_id, u64 request_server_request_id, int owner_client_id, ReadonlyBytes initial_data,
+    ResponseFinished on_response_finished)
+{
     ScopeGuard report_failure = [&] {
         if (on_response_finished)
             on_response_finished(0, nullptr,
                 "Unable to adopt the download response"sv);
     };
-    auto download_id = start_download(is_private, url, move(destination), total_size);
+    auto download_id = start_download_in_session(is_private, move(container_session), url, move(destination), total_size);
     auto* active = active_download(download_id);
     if (!active)
         return download_id;
@@ -631,7 +672,7 @@ void FileDownloader::start_segment_request(u64 download_id, size_t segment_index
 
     segment.request_is_ranged = true;
 
-    auto client = Application::request_server_client(download->is_private);
+    auto client = active->container_session ? Application::request_server_client(*active->container_session) : Application::request_server_client(download->is_private);
     if (client.is_error()) {
         fail_download(download_id, MUST(String::formatted("Unable to launch RequestServer: {}", client.error())));
         return;
@@ -950,6 +991,16 @@ void FileDownloader::restart_download_from_zero(u64 download_id, String reason_i
 
 u64 FileDownloader::start_download(IsPrivate is_private, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, MayReplaceDestination may_replace_destination)
 {
+    return start_download_in_session(is_private, nullptr, url, move(destination), total_size, may_replace_destination);
+}
+
+u64 FileDownloader::start_download(BrowsingSession& session, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, MayReplaceDestination may_replace_destination)
+{
+    return start_download_in_session(session.is_private(), container_session_of(session), url, move(destination), total_size, may_replace_destination);
+}
+
+u64 FileDownloader::start_download_in_session(IsPrivate is_private, RefPtr<BrowsingSession> container_session, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, MayReplaceDestination may_replace_destination)
+{
     auto download_id = m_next_download_id++;
 
     m_downloads.append(Download {
@@ -976,6 +1027,7 @@ u64 FileDownloader::start_download(IsPrivate is_private, URL::URL const& url, Le
 
     auto active = make<ActiveDownload>(move(file), temporary_destination);
     active->may_replace_destination = may_replace_destination == MayReplaceDestination::Yes;
+    active->container_session = move(container_session);
     m_active_downloads.set(download_id, move(active));
 
     // NB: Reading a folder such as the user's downloads folder can make the system ask the user for permission. The

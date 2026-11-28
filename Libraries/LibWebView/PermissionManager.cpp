@@ -68,6 +68,16 @@ NonnullOwnPtr<PermissionManager> PermissionManager::create_for_private_session(P
     return manager;
 }
 
+NonnullOwnPtr<PermissionManager> PermissionManager::create_for_container_session(Optional<ByteString> persistence_path, PermissionManager& ordinary_session)
+{
+    VERIFY(!ordinary_session.m_ordinary_session);
+    auto manager = adopt_own(*new PermissionManager(move(persistence_path), ordinary_session.make_weak_ptr<PermissionManager>()));
+    manager->m_honors_ordinary_session_blocks = false;
+    ordinary_session.register_observer(*manager);
+    manager->load();
+    return manager;
+}
+
 PermissionManager::PermissionManager(Optional<ByteString> persistence_path, WeakPtr<PermissionManager> ordinary_session)
     : m_persistence_path(move(persistence_path))
     , m_ordinary_session(move(ordinary_session))
@@ -82,7 +92,8 @@ PermissionManager::~PermissionManager()
 
 void PermissionManager::permissions_changed(PermissionManager const&)
 {
-    // The ordinary session changed, and a block there may change what this private session reports.
+    // The ordinary session changed, and a block there may change what this private session reports, or a default what
+    // this private or container session reports.
     did_change();
 }
 
@@ -124,7 +135,7 @@ bool PermissionManager::os_denies_geolocation() const
 
 bool PermissionManager::ordinary_session_blocks(PermissionName name, URL::Origin const& origin) const
 {
-    return m_ordinary_session && m_ordinary_session->decision(name, origin) == PermissionDecision::Block;
+    return m_honors_ordinary_session_blocks && m_ordinary_session && m_ordinary_session->decision(name, origin) == PermissionDecision::Block;
 }
 
 PermissionManager::Entry const* PermissionManager::find_entry(PermissionName name, URL::Origin const& origin) const
@@ -187,7 +198,7 @@ static String generation_key(PermissionName name, URL::Origin const& origin)
 u64 PermissionManager::decision_generation(PermissionName name, URL::Origin const& origin) const
 {
     auto generation = m_generations.get(generation_key(name, origin)).value_or(0);
-    if (m_ordinary_session)
+    if (m_honors_ordinary_session_blocks && m_ordinary_session)
         generation += m_ordinary_session->decision_generation(name, origin);
     return generation;
 }
@@ -242,6 +253,16 @@ void PermissionManager::reset_origin(URL::Origin const& origin)
     auto removed = m_entries.remove_all_matching([&](auto const& entry) { return entry.origin.is_same_origin(origin); });
     if (removed)
         did_change();
+}
+
+void PermissionManager::reset_all_origins()
+{
+    if (m_entries.is_empty())
+        return;
+    for (auto const& entry : m_entries)
+        bump_generation(entry.name, entry.origin);
+    m_entries.clear();
+    did_change();
 }
 
 void PermissionManager::record_prompt_outcome(PermissionName name, URL::Origin const& origin, PromptOutcome outcome)
@@ -397,7 +418,7 @@ Web::Permissions::PermissionSnapshot PermissionManager::snapshot() const
 
     for (auto const& entry : m_entries)
         add_entry(entry.name, entry.origin);
-    if (m_ordinary_session) {
+    if (m_honors_ordinary_session_blocks && m_ordinary_session) {
         for (auto const& entry : m_ordinary_session->m_entries) {
             if (entry.decision == PermissionDecision::Block)
                 add_entry(entry.name, entry.origin);
