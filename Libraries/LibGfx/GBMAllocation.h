@@ -21,4 +21,8 @@ ErrorOr<GBMDevice*> gbm_device_for_render_node(DrmRenderNode);
 // GBM can tell the driver that a display may scan the memory out.
 ErrorOr<LinuxDmaBufHandle> allocate_scanout_capable_linux_dmabuf(DrmRenderNode, IntSize, u32 drm_format, ReadonlySpan<u64> modifiers);
 
+// Loads libgbm now instead of when it is first needed, for a process that will lose access to where it is before then. A
+// failure to load it is reported by the functions above.
+void preload_gbm();
+
 }
