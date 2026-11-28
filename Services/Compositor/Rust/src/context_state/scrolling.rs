@@ -1195,6 +1195,17 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_scroll_state_is_reported_once_per_tree() {
+        let mut test = WheelTest::new(AsyncScrollNodeKind::Element);
+        let installed_epoch = test.context.scene.current_visual_context_tree().structural_epoch();
+
+        assert!(test.context.note_dropped_scroll_state(installed_epoch + 1));
+        assert!(!test.context.note_dropped_scroll_state(installed_epoch + 1));
+        assert!(test.context.note_dropped_scroll_state(installed_epoch + 2));
+        assert!(test.context.note_dropped_scroll_state(installed_epoch + 1));
+    }
+
+    #[test]
     fn the_scroll_state_of_a_refused_visual_context_tree_is_dropped_with_it() {
         let mut test = WheelTest::new(AsyncScrollNodeKind::Element);
         let mut tree_of_another_structure = test

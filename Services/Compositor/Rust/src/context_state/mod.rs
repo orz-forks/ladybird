@@ -296,6 +296,8 @@ pub struct ContextState {
     device_pixel_ratio: f64,
     overlays: ContextOverlays,
     scroll_state_snapshot: ScrollStateSnapshot,
+    // Structural epochs only grow in each process, so a context never goes back to the tree it last reported.
+    structural_epoch_of_last_reported_scroll_state_drop: Option<u64>,
     display_list_coverage_watch: DisplayListCoverageWatch,
 
     async_scroll_tree: AsyncScrollTree,
@@ -408,6 +410,7 @@ impl ContextState {
             device_pixel_ratio: 1.0,
             overlays: Default::default(),
             scroll_state_snapshot: Default::default(),
+            structural_epoch_of_last_reported_scroll_state_drop: Default::default(),
             display_list_coverage_watch: Default::default(),
             async_scroll_tree: Default::default(),
             scrollbar_controller: ScrollbarController::new(scrollbars_always_shown),
@@ -975,6 +978,17 @@ impl ContextState {
             &scroll_offsets_of_known_nodes,
             false,
         );
+        true
+    }
+
+    /// Whether to report a scroll state dropped for being built for the tree of `visual_context_tree_structural_epoch`:
+    /// of those built for one tree in a row, only the first is, as an animation in a frame whose tree the compositor
+    /// does not hold sends one every frame.
+    pub fn note_dropped_scroll_state(&mut self, visual_context_tree_structural_epoch: u64) -> bool {
+        if self.structural_epoch_of_last_reported_scroll_state_drop == Some(visual_context_tree_structural_epoch) {
+            return false;
+        }
+        self.structural_epoch_of_last_reported_scroll_state_drop = Some(visual_context_tree_structural_epoch);
         true
     }
 

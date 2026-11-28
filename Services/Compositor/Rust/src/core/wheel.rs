@@ -43,6 +43,20 @@ impl CompositorCore {
         )
     }
 
+    pub fn note_dropped_scroll_state(
+        &self,
+        context_id: CompositorContextId,
+        visual_context_tree_structural_epoch: u64,
+    ) -> bool {
+        let _entered = self.enter();
+
+        let context = self.context_if_present(context_id).expect("context exists");
+
+        context
+            .borrow_mut()
+            .note_dropped_scroll_state(visual_context_tree_structural_epoch)
+    }
+
     pub fn invalidate_wheel_event_listener_state(&self, context_id: CompositorContextId, generation: u64) {
         let _entered = self.enter();
 

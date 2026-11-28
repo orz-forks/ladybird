@@ -761,11 +761,16 @@ impl compositor_web_content_server::Stub for MessagesFromWebContent<'_> {
                 scroll_state_snapshot,
                 message.keyboard_scroll_state,
             ) {
-                let _ = writeln!(
-                    std::io::stderr(),
-                    "Compositor: Dropping scroll state update built for another visual context tree (epoch {})",
-                    message.visual_context_tree_structural_epoch
-                );
+                if self
+                    .core
+                    .note_dropped_scroll_state(message.context_id, message.visual_context_tree_structural_epoch)
+                {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "Compositor: Dropping scroll state updates built for another visual context tree (epoch {}); later ones built for it go unreported",
+                        message.visual_context_tree_structural_epoch
+                    );
+                }
                 return Ok(());
             }
             self.core
