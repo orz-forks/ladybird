@@ -328,6 +328,7 @@ private:
 
     virtual void js_console_input(Web::PageId page_id, String, IPC::Reply<WebView::DebuggerValue> reply) override;
     virtual void run_javascript(Web::PageId page_id, String) override;
+    virtual void evaluate_javascript(Web::PageId page_id, u64 request_id, String source) override;
 
     virtual void did_open_dialog_in_another_process(Web::PageId page_id, Web::Page::PendingDialog dialog, Utf16String message) override;
     virtual void color_picker_update(Web::PageId page_id, Optional<Color> picked_color, Web::HTML::ColorPickerUpdateState state) override;

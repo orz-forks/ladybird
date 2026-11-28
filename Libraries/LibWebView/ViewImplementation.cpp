@@ -545,6 +545,7 @@ void ViewImplementation::did_change_ongoing_navigation(Badge<CanonicalNavigable>
 void ViewImplementation::did_change_active_document(Badge<CanonicalTraversable>)
 {
     m_page_translation->did_change_active_document();
+    end_pending_javascript_evaluations();
     // A prompt the document that asked has left behind goes unanswered: the user ignored it.
     ignore_pending_permission_prompts();
     cancel_paste_confirmation();
@@ -1217,6 +1218,44 @@ void ViewImplementation::did_refuse_top_level_navigation(URL::URL const& url, We
 {
     if (on_navigation_blocked)
         on_navigation_blocked(url, user_involvement);
+}
+
+void ViewImplementation::evaluate_javascript(u64 request_id, String source)
+{
+    auto page = has_traversable() ? traversable().display_page() : nullptr;
+    if (!page || !page->is_open()) {
+        if (on_evaluate_javascript_result)
+            on_evaluate_javascript_result(request_id, {}, {}, EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
+        return;
+    }
+    m_pending_javascript_evaluations.set(request_id, *page);
+    page->async_evaluate_javascript(request_id, move(source));
+}
+
+void ViewImplementation::did_evaluate_javascript(Badge<WebContentPage>, WebContentPage& page, u64 request_id, Optional<JsonValue> value, Optional<String> error)
+{
+    auto pending = m_pending_javascript_evaluations.find(request_id);
+    if (pending == m_pending_javascript_evaluations.end() || pending->value.ptr() != &page)
+        return;
+    m_pending_javascript_evaluations.remove(pending);
+
+    auto error_kind = EVALUATE_JAVASCRIPT_SUCCEEDED;
+    if (error.has_value())
+        error_kind = EVALUATE_JAVASCRIPT_THREW;
+    else if (!value.has_value())
+        error_kind = EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED;
+    if (on_evaluate_javascript_result)
+        on_evaluate_javascript_result(request_id, value, error, error_kind);
+}
+
+// The document a pending evaluation runs in is gone, and with it what its promise would have settled to.
+void ViewImplementation::end_pending_javascript_evaluations()
+{
+    auto pending = move(m_pending_javascript_evaluations);
+    for (auto const& evaluation : pending) {
+        if (on_evaluate_javascript_result)
+            on_evaluate_javascript_result(evaluation.key, {}, {}, EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
+    }
 }
 
 void ViewImplementation::did_request_certificate_warning(Badge<WebContentPage>, Web::HTML::CrossProcessId document_state_id)
@@ -5028,6 +5067,7 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
         pending_screenshot->reject(Error::from_string_literal("The displayed page changed before taking the screenshot"));
 
     cancel_page_requests();
+    end_pending_javascript_evaluations();
 
     auto& page = this->page();
     if (previous_page) {
@@ -5256,6 +5296,7 @@ void ViewImplementation::finish_closing_browsing_context()
 {
     ExtensionIdentity::view_will_close(*this);
     discard_webdriver_input_commands();
+    end_pending_javascript_evaluations();
 
     // https://html.spec.whatwg.org/multipage/document-sequences.html#destroy-a-top-level-traversable
     // 6. Invoke WebDriver BiDi navigable destroyed with traversable.

@@ -53,6 +53,7 @@
 #include <LibWeb/HTML/Scripting/ClassicScript.h>
 #include <LibWeb/HTML/Scripting/DevToolsConsole.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/HTML/Scripting/JavaScriptEvaluation.h>
 #include <LibWeb/HTML/SessionHistoryEntry.h>
 #include <LibWeb/HTML/Window.h>
 #include <LibWeb/HighResolutionTime/TimeOrigin.h>
@@ -3110,6 +3111,30 @@ void PageClient::run_javascript(StringView js_source)
 
     if (!completed_normally)
         dbgln("Exception :(");
+}
+
+// The top-level document this page hosts, if it hosts the top-level traversable's.
+static GC::Ptr<Web::DOM::Document> hosted_top_level_document(Web::Page& page)
+{
+    if (!page.has_local_traversable())
+        return {};
+    auto traversable = page.local_traversable();
+    if (!traversable->is_top_level_traversable())
+        return {};
+    return traversable->active_document();
+}
+
+void PageClient::evaluate_javascript(u64 request_id, StringView source)
+{
+    auto document = hosted_top_level_document(page());
+    if (!document || !document->window()) {
+        client().async_did_evaluate_javascript(m_id, request_id, {}, {});
+        return;
+    }
+
+    Web::HTML::evaluate_javascript(*document, Utf16String::from_utf8(source), GC::create_function(GC::Heap::the(), GC::captures(*this, request_id), [](auto& self, auto& request_id, Optional<JsonValue> value, Optional<String> error) {
+        self.client().async_did_evaluate_javascript(self.id(), request_id, value, error);
+    }));
 }
 
 void PageClient::did_output_js_console_message(WebView::ConsoleOutput const& console_output)

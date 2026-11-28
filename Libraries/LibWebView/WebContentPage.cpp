@@ -1279,6 +1279,11 @@ void WebContentPage::did_cancel_screenshot(Compositing::ScreenshotRequestId requ
     Application::the().web_content_did_cancel_screenshot(client(), request_id);
 }
 
+void WebContentPage::did_evaluate_javascript(u64 request_id, Optional<JsonValue> value, Optional<String> error)
+{
+    view().did_evaluate_javascript({}, *this, request_id, move(value), move(error));
+}
+
 void WebContentPage::did_output_js_console_message(ConsoleOutput console_output)
 {
     if (displays_tab()) {
