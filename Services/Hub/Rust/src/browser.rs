@@ -16,12 +16,20 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 unsafe extern "C" {
-    pub fn hub_create_blank_view(source: *const CppView, is_private: bool) -> u64;
+    pub fn hub_create_blank_view(source: *const CppView, in_ordinary_session: bool) -> u64;
 }
 
 struct NewTab {
     source: Option<View>,
-    is_private: bool,
+    // Rather than in the session of the source, which may be a private one or that of a container.
+    in_ordinary_session: bool,
+}
+
+impl NewTab {
+    #[cfg(test)]
+    fn is_private(&self) -> bool {
+        !self.in_ordinary_session && self.source.as_ref().is_some_and(View::is_private)
+    }
 }
 
 // The Hub allocates IDs locally so it never waits for the UI to answer before returning to a caller.
@@ -63,8 +71,10 @@ impl Browser {
             Some(id) => Some(self.find(id)?),
             None => self.active_view.get().and_then(|id| self.find(id)),
         };
-        let is_private = may_be_private && source.as_ref().is_some_and(View::is_private);
-        Some(NewTab { source, is_private })
+        Some(NewTab {
+            source,
+            in_ordinary_session: !may_be_private,
+        })
     }
 
     pub(crate) fn tab(&self, id: u64) -> Option<View> {
@@ -184,7 +194,7 @@ pub extern "C" fn hub_open_blank_new_tab(
             .as_ref()
             .map_or(std::ptr::null(), |view| view.as_ptr().cast_const());
         // SAFETY: The browser thread retains the source until the new view has been registered.
-        let view_id = unsafe { hub_create_blank_view(source, tab.is_private) };
+        let view_id = unsafe { hub_create_blank_view(source, tab.in_ordinary_session) };
         let Some(view) = service.browser.find(view_id) else {
             return std::ptr::null_mut();
         };
@@ -222,12 +232,12 @@ mod tests {
         assert!(browser.register(1, View::private_tab_for_testing(), |_| true));
         assert!(browser.register(2, View::for_testing(|| {}), |_| true));
         browser.active_view.set(Some(2));
-        assert!(browser.new_tab(Some(1), true).unwrap().is_private);
-        assert!(!browser.new_tab(Some(1), false).unwrap().is_private);
-        assert!(!browser.new_tab(None, true).unwrap().is_private);
+        assert!(browser.new_tab(Some(1), true).unwrap().is_private());
+        assert!(!browser.new_tab(Some(1), false).unwrap().is_private());
+        assert!(!browser.new_tab(None, true).unwrap().is_private());
         browser.active_view.set(Some(1));
-        assert!(browser.new_tab(None, true).unwrap().is_private);
-        assert!(!browser.new_tab(Some(2), true).unwrap().is_private);
+        assert!(browser.new_tab(None, true).unwrap().is_private());
+        assert!(!browser.new_tab(Some(2), true).unwrap().is_private());
         browser.remove(2);
         assert!(browser.new_tab(Some(2), true).is_none());
     }

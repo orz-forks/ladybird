@@ -19,8 +19,9 @@ public:
 
     struct InitialState {
         WebView::IsPrivate is_private { WebView::IsPrivate::No };
-        // The session of the view that this one is related to, if any. A reset may have replaced that private session
-        // since, so its privacy does not name it. Otherwise the view is in the session of new views as private as it.
+        // The session of the view that this one is related to, or of a container, if any. A reset may have replaced a
+        // private session since, so its privacy does not name it. Otherwise the view is in the session of new views as
+        // private as it.
         RefPtr<WebView::BrowsingSession> session {};
         double device_pixel_ratio { 1.0 };
         double maximum_frames_per_second { 60.0 };

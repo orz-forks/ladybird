@@ -333,7 +333,19 @@ impl Handler for Rc<Service> {
     }
 
     fn create_view(&mut self, message: messages::CreateView) -> Result<messages::CreateViewResponse, Misbehavior> {
-        Ok(message.apply())
+        let response = message.apply();
+        self.check_message_was_taken()?;
+        Ok(response)
+    }
+
+    fn set_container_settings(&mut self, message: messages::SetContainerSettings) -> Result<(), Misbehavior> {
+        message.apply();
+        self.check_message_was_taken()
+    }
+
+    fn clear_container_data(&mut self, message: messages::ClearContainerData) -> Result<(), Misbehavior> {
+        message.apply();
+        self.check_message_was_taken()
     }
 
     fn view_description(

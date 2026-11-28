@@ -15,7 +15,7 @@ use libcore_rust::core_event_loop::CoreEventLoop;
 use libcore_rust::event_loop_handle::{LoopBoundWeak, ThreadBound};
 use libipc_rust::cpp_connection::RawAttachment;
 use libipc_rust::transport::{OutgoingPayload, Transport};
-use libipc_rust::{AsyncMessage, Attachment, CallError, Connection, DispatcherSlot, EndpointMessage};
+use libipc_rust::{AsyncMessage, Attachment, CallError, Connection, DispatcherSlot, EndpointMessage, Misbehavior};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -81,6 +81,7 @@ pub struct Service {
     pub(crate) geolocation: Geolocation,
     pub(crate) ui_startup: UiStartup,
     last_applied_settings_change_id: Cell<u64>,
+    message_was_refused: Cell<bool>,
     connection: Arc<Connection<hub_server::Endpoint, hub_client::Endpoint>>,
     dispatcher: DispatcherSlot<hub_server::Endpoint, hub_client::Endpoint>,
     pub(crate) prepared_closes: RefCell<HashMap<u64, PreparedClose>>,
@@ -110,6 +111,7 @@ impl Service {
                 geolocation: Geolocation::default(),
                 ui_startup: UiStartup::default(),
                 last_applied_settings_change_id: Cell::new(0),
+                message_was_refused: Cell::new(false),
                 connection,
                 dispatcher,
                 prepared_closes: RefCell::default(),
@@ -160,6 +162,14 @@ impl Service {
         let _ = self.connection.post_encoded(payload, attachments);
     }
 
+    /// Whether LibWebView took the message that was just applied. Rust does not decode what it checks.
+    pub(crate) fn check_message_was_taken(&self) -> Result<(), Misbehavior> {
+        if self.message_was_refused.take() {
+            return Err(Misbehavior("LibWebView refused a message of the UI"));
+        }
+        Ok(())
+    }
+
     pub(crate) fn post(&self, message: impl EndpointMessage<Endpoint = hub_client::Endpoint>) {
         let _ = self.connection.post(message);
     }
@@ -175,6 +185,12 @@ pub unsafe extern "C" fn hub_post_event(service: &Service, bytes: Span<'_, u8>, 
         let attachments = unsafe { RawAttachment::take_all(attachments.as_slice()) };
         service.post_encoded(bytes.as_slice(), attachments);
     });
+}
+
+/// Refuses the message that LibWebView is applying, which closes the connection once the handler returns.
+#[unsafe(no_mangle)]
+pub extern "C" fn hub_refuse_message(service: &Service) {
+    service.message_was_refused.set(true);
 }
 
 #[unsafe(no_mangle)]

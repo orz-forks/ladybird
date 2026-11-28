@@ -76,6 +76,7 @@ private:
         // Tag replacement and the per-origin cap never reach across sessions, so a private window's notification
         // can't close a normal window's and the other way around, and neither can one of a container.
         u64 session_id { 0 };
+        Optional<String> container;
     };
 
     NotificationManager() = default;

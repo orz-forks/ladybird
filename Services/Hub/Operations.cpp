@@ -207,11 +207,43 @@ static Hub::ViewState empty_view_state()
     return state;
 }
 
+// NB: Only LibWebView can tell what is wrong with these messages, after the Rust endpoint decoded them.
+static void refuse_message(StringView what_the_ui_did)
+{
+    warnln("The UI misbehaved: {}", what_the_ui_did);
+    if (auto* ui = ConnectionFromUI::the())
+        hub_refuse_message(&ui->service());
+}
+
+// NB: A container's ID names a directory in the profile, so the UI checks it, and the Hub checks it again.
+void hub_set_container_settings(Arguments::SetContainerSettings& arguments)
+{
+    if (!WebView::is_valid_container_id(arguments.container))
+        return refuse_message("It named a container with an ID that is not valid"sv);
+    Application::the().set_container_settings(arguments.container, move(arguments.settings));
+}
+
+void hub_clear_container_data(Arguments::ClearContainerData& arguments)
+{
+    if (!WebView::is_valid_container_id(arguments.container))
+        return refuse_message("It named a container with an ID that is not valid"sv);
+    Application::the().clear_container_data(arguments.container);
+}
+
 void hub_create_view(Arguments::CreateView& arguments, void* reply)
 {
     auto& request = arguments.request;
+    RefPtr<WebView::BrowsingSession> session;
+    if (auto const& container = request.container; container.has_value()) {
+        if (!WebView::is_valid_container_id(*container) || request.is_private == WebView::IsPrivate::Yes) {
+            refuse_message("It asked for a view of a container that cannot have one"sv);
+            return respond(reply, static_cast<u64>(0), empty_view_state());
+        }
+        session = Application::session_for_container(*container);
+    }
     auto* view = Application::the().create_view_for_new_tab({
         .is_private = request.is_private,
+        .session = move(session),
         .device_pixel_ratio = request.device_pixel_ratio,
         .maximum_frames_per_second = request.maximum_frames_per_second,
         .display_id = request.display_id,

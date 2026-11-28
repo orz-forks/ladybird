@@ -319,6 +319,8 @@ public:
     // A click on a notification whose page is gone: Open the URL in a new foreground tab of that window, if it's
     // still open, or of the active window.
     virtual void open_url_in_new_tab_from_notification(URL::URL const&, [[maybe_unused]] Web::PageId originating_page, CanonicalTraversable*, IsPrivate) { }
+    // For a notification of a container whose own tab is gone.
+    virtual void open_url_in_new_tab_of_container(URL::URL const&, [[maybe_unused]] String const& container) { }
 
     void appearance_changed(Badge<ApplicationSettingsObserver>);
     void tab_settings_changed(Badge<ApplicationSettingsObserver>);
@@ -499,9 +501,9 @@ public:
     virtual Optional<ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, ViewImplementation const* = nullptr, MayBePrivate = MayBePrivate::Yes) const { return {}; }
     virtual void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
     virtual void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const;
-    virtual void open_url_in_new_window(URL::URL const&, IsPrivate) { }
+    virtual void open_url_in_new_window(URL::URL const&, IsPrivate, [[maybe_unused]] ViewImplementation const* source_view = nullptr) { }
     virtual void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
-    virtual void open_navigation_in_new_window(WebContentPage::NavigationFromPage, IsPrivate) { }
+    virtual void open_navigation_in_new_window(WebContentPage::NavigationFromPage, IsPrivate, [[maybe_unused]] ViewImplementation const* source_view = nullptr) { }
 
     virtual void resolve_external_url_handler(URL::URL const&, ExternalURLHandlerCallback callback) const { callback(nullptr); }
 

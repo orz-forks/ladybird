@@ -649,6 +649,7 @@ ViewState View::current_state() const
     state.can_undo = can_undo();
     state.can_redo = can_redo();
     state.permission_origin = permission_origin();
+    state.container = session().container();
     if (has_traversable()) {
         state.content_blocking_snapshot = content_blocking_snapshot();
         state.site_permission_rows = site_permission_rows();
