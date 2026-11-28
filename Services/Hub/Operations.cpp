@@ -579,6 +579,12 @@ void hub_view_request_selected_text(View* view, PendingReply* reply)
     view->selected_text()->when_resolved([reply = Answer { reply }](ByteString& text) mutable { reply(text); });
 }
 
+void hub_end_evaluation_of_missing_view(u64 view_id, u64 request_id)
+{
+    if (auto* ui = ConnectionFromUI::the())
+        ui->send<Messages::HubClient::ViewEvaluateJavascriptResult>(view_id, request_id, Optional<JsonValue> {}, Optional<String> {}, WebView::ViewImplementation::EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
+}
+
 void hub_view_request_close_preflight(View* view, PendingReply* reply)
 {
     view->request_close_preflight(Answer { reply });

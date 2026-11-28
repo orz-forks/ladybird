@@ -965,6 +965,19 @@ void HubConnection::app_open_new_window(Vector<URL::URL> urls, WebView::IsPrivat
         application.on_new_window(urls, is_private);
 }
 
+// NB: The browser's own views keep to no origins, run no scripts of an embedder's, and take no messages from pages.
+void HubConnection::view_navigation_blocked(u64, URL::URL, bool)
+{
+}
+
+void HubConnection::view_page_message(u64, String, JsonValue)
+{
+}
+
+void HubConnection::view_evaluate_javascript_result(u64, u64, Optional<JsonValue>, Optional<String>, u8)
+{
+}
+
 void HubConnection::web_ui_opened(u64 web_ui_id, String host, WebView::IsPrivate is_private)
 {
     Application::web_ui_pages().page_opened(web_ui_id, host, is_private);

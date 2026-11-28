@@ -16,6 +16,7 @@ unsafe extern "C" {
     pub fn hub_quit();
     pub fn hub_prepare_close(view: *mut CppView) -> PreparedClose;
     pub fn hub_close_immediately(view: *mut CppView);
+    pub fn hub_end_evaluation_of_missing_view(view_id: u64, request_id: u64);
 }
 
 macro_rules! application_commands {
@@ -271,6 +272,17 @@ impl Handler for Rc<Service> {
     ) -> Result<(), Misbehavior> {
         if let Some(view) = self.browser.find(message.view_id) {
             message.apply(view, reply);
+        }
+        Ok(())
+    }
+
+    fn view_evaluate_javascript(&mut self, message: messages::ViewEvaluateJavascript) -> Result<(), Misbehavior> {
+        if let Some(view) = self.browser.find(message.view_id) {
+            message.apply(view);
+        } else {
+            // The UI waits for the result of each evaluation, also of one it asked for as the view went away.
+            // SAFETY: The call only sends the UI an event.
+            unsafe { hub_end_evaluation_of_missing_view(message.view_id, message.request_id) };
         }
         Ok(())
     }
@@ -585,6 +597,7 @@ impl Handler for Rc<Service> {
         view_exit_pointer_lock => ViewExitPointerLock,
         view_did_capture_pointer => ViewDidCapturePointer,
         view_stop_sharing_display => ViewStopSharingDisplay,
+        view_set_app_settings => ViewSetAppSettings,
     }}
 
     view_commands! { find, push_state {

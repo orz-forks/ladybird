@@ -445,6 +445,9 @@ endpoint HubClient
     crash_reports_changed() =|
     app_open_new_tab(Vector<URL::URL> urls) =|
     app_open_new_window(Vector<URL::URL> urls, WebView::IsPrivate is_private) =|
+    view_navigation_blocked(u64 view_id, URL::URL url, bool user_initiated) =|
+    view_page_message(u64 view_id, String origin, JsonValue data) =|
+    view_evaluate_javascript_result(u64 view_id, u64 request_id, Optional<JsonValue> value, Optional<String> error, u8 error_kind) =|
     pip_open(u64 view_id, u64 owner_view_id, Gfx::IntSize video_size) =|
     pip_hide(u64 view_id) =|
     pip_set_video_size(u64 view_id, Gfx::IntSize video_size) =|

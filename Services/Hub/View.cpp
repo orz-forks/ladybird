@@ -448,6 +448,21 @@ void View::forward_callbacks_to_ui(bool is_tab)
     on_load_finish = forward_event<Messages::HubClient::ViewLoadFinish>(*this);
     on_activate_tab = forward_event<Messages::HubClient::ViewActivateTab>(*this);
     on_activate_tab_and_window = forward_event<Messages::HubClient::ViewActivateTabAndWindow>(*this);
+    on_navigation_blocked = [this](URL::URL const& url, Web::HTML::UserNavigationInvolvement user_involvement) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->send<Messages::HubClient::ViewNavigationBlocked>(view_id(), url, user_involvement != Web::HTML::UserNavigationInvolvement::None);
+    };
+
+    on_page_message = [this](URL::Origin const& origin, JsonValue const& data) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->send<Messages::HubClient::ViewPageMessage>(view_id(), origin.serialize(), data);
+    };
+
+    on_evaluate_javascript_result = [this](u64 request_id, Optional<JsonValue> const& value, Optional<String> const& error, u8 error_kind) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->send<Messages::HubClient::ViewEvaluateJavascriptResult>(view_id(), request_id, value, error, error_kind);
+    };
+
     on_close = forward_event<Messages::HubClient::ViewClose>(*this);
     on_link_hover = forward_event<Messages::HubClient::ViewLinkHover>(*this);
     on_link_unhover = forward_event<Messages::HubClient::ViewLinkUnhover>(*this);
