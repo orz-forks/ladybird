@@ -36,9 +36,9 @@ endif()
 
 # TODO: Figure out if we can do this the same way on all platforms
 if (NOT ANDROID)
-    pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec-ladybird)
-    pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil-ladybird)
-    pkg_check_modules(LIBSWRESAMPLE REQUIRED IMPORTED_TARGET libswresample-ladybird)
+    pkg_check_modules(AVCODEC REQUIRED IMPORTED_TARGET libavcodec)
+    pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil)
+    pkg_check_modules(LIBSWRESAMPLE REQUIRED IMPORTED_TARGET libswresample)
 else()
     find_package(FFMPEG REQUIRED)
 endif()
