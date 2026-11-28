@@ -129,7 +129,7 @@ if (ENABLE_VAAPI AND USE_VULKAN_DMABUF_IMAGES AND LINUX AND NOT ANDROID)
 endif()
 
 find_package(CURL REQUIRED)
-find_package(ICU 78.3 EXACT REQUIRED COMPONENTS data i18n uc)
+find_package(ICU 78.3 REQUIRED COMPONENTS data i18n uc)
 find_package(OpenSSL REQUIRED)
 find_package(SDL3 CONFIG REQUIRED)
 find_package(simdjson CONFIG REQUIRED)
