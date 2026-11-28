@@ -358,6 +358,19 @@ public:
 
     static NonnullRefPtr<BrowsingSession> session_for_new_view(IsPrivate);
 
+    // The session of a container's views. A container has one session at a time: it begins when the container is next
+    // asked for, and ends once the container's views, processes and downloads are gone, when its RequestServers exit
+    // too. A temporary container's site data goes with its session.
+    static NonnullRefPtr<BrowsingSession> session_for_container(String const& container);
+    // What the container's sessions begin with from now on.
+    void set_container_settings(String const& container, ContainerSettings);
+    // Forgets the container's cookies, storage, service workers, HTTP authentication, HSTS policies, site permissions
+    // and certificate exceptions, and leaves its disk cache behind.
+    void clear_container_data(String const& container);
+
+    // The session that the pages of extensions are in when the browser shows them for the tab, such as popups.
+    static BrowsingSession& session_for_extension_pages(ViewImplementation const& tab);
+
     // Whether the windows and tabs of this run are kept for the next one. A headless run, a browser that WebDriver drives,
     // and one that logs process statistics never join a browser already running on their profile, so they keep none.
     bool persists_sessions() const { return m_persists_sessions; }
@@ -478,7 +491,7 @@ public:
     virtual bool ui_places_tabs_in_windows() const { return false; }
 
     // Opens a tab like the related view, or like the active one if there is none. The tab is private only if that view
-    // is and `may_be_private` lets it be.
+    // is and `may_be_private` lets it be. One that may not be private is in the ordinary session, and in no container.
     enum class MayBePrivate : u8 {
         No,
         Yes,
@@ -989,6 +1002,14 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     HashMap<int, WeakPtr<BrowsingSession>> m_request_server_client_sessions;
+
+    HashMap<String, ContainerSettings> m_container_settings;
+    // Each container's session while it lasts.
+    HashMap<String, WeakPtr<BrowsingSession>> m_container_sessions;
+    ByteString container_directory(StringView container) const;
+    void set_up_container_session(BrowsingSession&);
+    ErrorOr<void> open_container_database(BrowsingSession&, ByteString const& directory);
+    void for_each_container_session(Function<void(BrowsingSession&)> const&) const;
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.
     HashTable<int> m_unrestricted_request_server_clients;

@@ -54,6 +54,8 @@ BrowsingSession::~BrowsingSession()
         if (!m_browsing_has_ended)
             Application::the().private_browsing_did_end(*this);
     }
+    if (m_container.has_value() && Application::is_initialized())
+        RequestServerManager::the().retire_session(*this);
     if (fetch_executor)
         fetch_executor->shutdown();
     IndexedDBRegistry::the().remove_session(m_id);
@@ -64,7 +66,7 @@ NonnullRefPtr<BrowsingSession> BrowsingSession::create(IsPrivate is_private)
     auto session = adopt_ref(*new BrowsingSession(is_private));
 
     if (is_private == IsPrivate::Yes) {
-        session->cookie_jar = CookieJar::create(IsPrivate::Yes);
+        session->cookie_jar = CookieJar::create();
         session->storage_jar = StorageJar::create();
         session->blob_url_store = make<BlobURLStore>();
         if (auto store = FileSystemStore::create_temporary(); store.is_error())
@@ -74,6 +76,15 @@ NonnullRefPtr<BrowsingSession> BrowsingSession::create(IsPrivate is_private)
         session->hsts_store = HSTSStore::create();
     }
 
+    return session;
+}
+
+NonnullRefPtr<BrowsingSession> BrowsingSession::create_for_container(String container, ContainerSettings settings)
+{
+    auto session = adopt_ref(*new BrowsingSession(IsPrivate::No));
+    session->m_container = move(container);
+    session->m_is_temporary_container = settings.is_temporary;
+    session->m_container_settings = move(settings);
     return session;
 }
 

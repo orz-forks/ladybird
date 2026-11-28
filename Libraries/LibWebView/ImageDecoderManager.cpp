@@ -38,7 +38,7 @@ ErrorOr<void> ImageDecoderManager::connect_new_client(u64 client_child_id, RefPt
         return !instance.site.has_value() && instance.client_counts.contains(client_child_id);
     });
     if (!instance.has_value()) {
-        auto control_client = TRY(launch_image_decoder_process(client_child_id, session ? session->is_private() : IsPrivate::No, site));
+        auto control_client = TRY(launch_image_decoder_process(client_child_id, session ? session->is_private() : IsPrivate::No, site, session ? session->container() : Optional<String> {}));
         m_instances.append({ .control_client = move(control_client), .session = session, .site = move(site), .client_counts = {} });
         instance = m_instances.last();
     }

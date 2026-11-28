@@ -11,6 +11,7 @@
 #include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
 #include <AK/Math.h>
+#include <AK/Random.h>
 #include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
 #include <AK/TemporaryChange.h>
@@ -1556,8 +1557,15 @@ void Application::clear_site_data_of_forgotten_extensions()
         clear_session(*m_default_session);
         if (auto private_session = m_private_session.strong_ref())
             clear_session(*private_session);
-        if (auto site = URL::Site::serialize_for_partitioning(url->origin()); site.has_value())
-            m_request_server_manager->clear_cache_of_site(*site);
+        // FIXME: Clear what the frames of the extension kept in the pages of containers that are not open now, too.
+        for_each_container_session([&](BrowsingSession& session) { clear_session(session); });
+        if (auto site = URL::Site::serialize_for_partitioning(url->origin()); site.has_value()) {
+            m_request_server_manager->clear_cache_of_site(*m_default_session, *site);
+            for_each_container_session([&](BrowsingSession& session) {
+                if (RequestServerManager::session_keeps_disk_cache(session))
+                    m_request_server_manager->clear_cache_of_site(session, *site);
+            });
+        }
 
         ViewImplementation::for_each_view([&](ViewImplementation& view) {
             if (view.has_traversable())
@@ -2144,6 +2152,197 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
     session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
     the().m_private_session = session;
     return session;
+}
+
+static constexpr size_t container_cache_key_size = 32;
+
+static ByteBuffer create_container_cache_key(ByteString const& directory)
+{
+    auto key = MUST(ByteBuffer::create_uninitialized(container_cache_key_size));
+    fill_with_random(key.bytes());
+
+    auto store_key = [&]() -> ErrorOr<void> {
+        TRY(Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes));
+        auto file = TRY(Core::File::open(LexicalPath::join(directory, "CacheKey"sv).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate, 0600));
+        return file->write_until_depleted(key.bytes());
+    };
+    // NB: Without the key on disk, the next session of the container only loses what is in its cache.
+    if (auto result = store_key(); result.is_error())
+        warnln("Unable to store the cache key of a container: {}", result.error());
+
+    return key;
+}
+
+static ByteBuffer load_or_create_container_cache_key(ByteString const& directory)
+{
+    if (auto file = Core::File::open(LexicalPath::join(directory, "CacheKey"sv).string(), Core::File::OpenMode::Read); !file.is_error()) {
+        if (auto key = file.value()->read_until_eof(); !key.is_error() && key.value().size() == container_cache_key_size)
+            return key.release_value();
+    }
+    return create_container_cache_key(directory);
+}
+
+ByteString Application::container_directory(StringView container) const
+{
+    return LexicalPath::join(profile().paths().data, "Containers"sv, container).string();
+}
+
+NonnullRefPtr<BrowsingSession> Application::session_for_container(String const& container)
+{
+    VERIFY(is_valid_container_id(container));
+    auto& application = the();
+
+    if (auto it = application.m_container_sessions.find(container); it != application.m_container_sessions.end()) {
+        if (auto session = it->value.strong_ref())
+            return *session;
+    }
+
+    auto session = BrowsingSession::create_for_container(container, application.m_container_settings.get(container).value_or({}));
+    application.set_up_container_session(*session);
+    application.m_container_sessions.set(container, session->make_weak_ptr());
+    // NB: What the session loads may start service workers in it.
+    if (session->service_worker_store) {
+        session->service_worker_registry->load_stored_registrations();
+        session->service_worker_registry->load_stored_caches();
+    }
+    return session;
+}
+
+// A container keeps what the ordinary session keeps in the profile, in a directory of its own, unless it is temporary.
+void Application::set_up_container_session(BrowsingSession& session)
+{
+    auto directory = container_directory(*session.container());
+    auto keeps_data_on_disk = !session.is_temporary_container();
+    auto uses_database = keeps_data_on_disk && m_browser_options.disable_sql_database == DisableSQLDatabase::No;
+
+    // NB: The extensions do not hear of the cookies of a container, see ExtensionCookies.
+    session.blob_url_store = make<BlobURLStore>();
+    session.permission_manager = PermissionManager::create_for_container_session(
+        keeps_data_on_disk ? LexicalPath::join(directory, "Permissions.json"sv).string() : Optional<ByteString> {},
+        *m_default_session->permission_manager);
+    session.permission_manager->register_observer(*m_permission_manager_observer);
+    session.permission_manager->on_deadlines_changed = [this] { schedule_permission_expiry(); };
+
+    if (uses_database) {
+        // NB: A container whose data cannot be read still keeps its site data apart, for this session only.
+        if (auto result = open_container_database(session, directory); result.is_error())
+            warnln("Unable to open the data of container {}, so it keeps its site data in memory: {}", *session.container(), result.error());
+    }
+    if (!session.cookie_jar) {
+        session.cookie_jar = CookieJar::create();
+        session.hsts_store = HSTSStore::create();
+        session.storage_jar = StorageJar::create();
+    }
+
+    auto file_system_store = uses_database ? FileSystemStore::create(LexicalPath::join(directory, "FileSystem"sv).string()) : FileSystemStore::create_temporary();
+    // NB: As for the ordinary session, another browser that runs on the profile may have the store.
+    if (file_system_store.is_error() && uses_database)
+        file_system_store = FileSystemStore::create_temporary();
+    if (file_system_store.is_error())
+        warnln("Unable to create the file system store of container {}, so its pages get no origin private file system: {}", *session.container(), file_system_store.error());
+    else
+        session.file_system_store = file_system_store.release_value();
+
+    // NB: A temporary container caches nothing on disk, see RequestServerManager::session_keeps_disk_cache().
+    if (keeps_data_on_disk)
+        session.container_cache_key = load_or_create_container_cache_key(directory);
+}
+
+// Gives the session either all of its stores in the container's database or none of them, as launch_services() does for
+// the ordinary session.
+ErrorOr<void> Application::open_container_database(BrowsingSession& session, ByteString const& directory)
+{
+    auto database = TRY(Database::Database::create(directory, "Ladybird"sv));
+    TRY(database->set_busy_timeout(browsing_database_busy_timeout_ms));
+
+    auto migrate = [&](Database::MigrationMode mode) -> ErrorOr<Database::MigrationOutcome> {
+        for (auto* migrate_schema : { &CookieJar::migrate_schema, &HSTSStore::migrate_schema, &StorageJar::migrate_schema, &IndexedDBStore::migrate_schema, &ServiceWorkerStore::migrate_schema }) {
+            if (auto outcome = TRY(migrate_schema(*database, mode)); outcome != Database::MigrationOutcome::Success)
+                return outcome;
+        }
+        return Database::MigrationOutcome::Success;
+    };
+    if (TRY(migrate(Database::MigrationMode::CheckOnly)) != Database::MigrationOutcome::Success || TRY(migrate(Database::MigrationMode::Apply)) != Database::MigrationOutcome::Success)
+        return Error::from_string_literal("The database was created by a newer Ladybird version");
+
+    // NB: Only a browser that keeps the windows and tabs of its run has the profile to itself.
+    auto previous_session_cookies = CookieJar::PreviousSessionCookies::Discard;
+    if (!m_persists_sessions)
+        previous_session_cookies = CookieJar::PreviousSessionCookies::Ignore;
+    else if (m_settings->restore_previous_session())
+        previous_session_cookies = CookieJar::PreviousSessionCookies::Restore;
+
+    auto cookie_jar = TRY(CookieJar::create(database, previous_session_cookies));
+    auto hsts_store = TRY(HSTSStore::create(database));
+    auto storage_jar = TRY(StorageJar::create(database));
+    OwnPtr<IndexedDBStore> indexed_db_store;
+    OwnPtr<ServiceWorkerStore> service_worker_store;
+    OwnPtr<ServiceWorkerCacheStore> service_worker_cache_store;
+    if (m_persists_sessions) {
+        auto service_worker_directory = LexicalPath::join(directory, "ServiceWorkers"sv).string();
+        indexed_db_store = TRY(IndexedDBStore::create(database));
+        service_worker_store = TRY(ServiceWorkerStore::create(database, service_worker_directory));
+        service_worker_cache_store = TRY(ServiceWorkerCacheStore::create(database, service_worker_directory));
+    }
+
+    session.cookie_jar = move(cookie_jar);
+    session.hsts_store = move(hsts_store);
+    session.storage_jar = move(storage_jar);
+    session.indexed_db_store = move(indexed_db_store);
+    session.service_worker_store = move(service_worker_store);
+    session.service_worker_cache_store = move(service_worker_cache_store);
+    return {};
+}
+
+void Application::for_each_container_session(Function<void(BrowsingSession&)> const& callback) const
+{
+    for (auto const& [container, weak_session] : m_container_sessions) {
+        if (auto session = weak_session.strong_ref())
+            callback(*session);
+    }
+}
+
+void Application::set_container_settings(String const& container, ContainerSettings settings)
+{
+    VERIFY(is_valid_container_id(container));
+    if (auto it = m_container_sessions.find(container); it != m_container_sessions.end()) {
+        if (auto session = it->value.strong_ref())
+            session->set_container_settings({}, settings);
+    }
+    m_container_settings.set(container, move(settings));
+}
+
+void Application::clear_container_data(String const& container)
+{
+    VERIFY(is_valid_container_id(container));
+    auto session = session_for_container(container);
+
+    session->cookie_jar->expire_cookies_accessed_since(UnixDateTime::earliest());
+    session->storage_jar->remove_items_accessed_since(UnixDateTime::earliest());
+    session->hsts_store->remove_policies_observed_since(UnixDateTime::earliest());
+    session->authentication_store.remove_entries_created_since(UnixDateTime::earliest());
+    if (auto& store = session->file_system_store)
+        store->remove_storage_keys_modified_since(UnixDateTime::earliest());
+    IndexedDBRegistry::the().clear_site_data_since(*session, UnixDateTime::earliest());
+    session->service_worker_registry->clear_site_data_since(UnixDateTime::earliest());
+    session->permission_manager->reset_all_origins();
+    session->trusted_certificates.clear();
+    session->rejected_certificates.clear();
+
+    // NB: Nothing finds the caches named with the old key any longer. Eviction removes them once room is needed, as it
+    //     removes those of sites that were not visited for long.
+    if (!session->container_cache_key.is_empty())
+        session->container_cache_key = create_container_cache_key(container_directory(container));
+
+    // Its RequestServers hold the connections and the in-memory state of what was cleared.
+    m_request_server_manager->retire_session(*session);
+}
+
+// NB: An extension keeps its own data in the ordinary session, where its background page is. What the browser shows of
+//     it for the tab of a container is not part of that tab, so it is in the ordinary session too.
+BrowsingSession& Application::session_for_extension_pages(ViewImplementation const& tab)
+{
+    return tab.session().container().has_value() ? default_session() : tab.session();
 }
 
 void Application::did_connect_request_server_client(int client_id, BrowsingSession& session, RequestServer::SiteBinding site_binding)
@@ -2844,7 +3043,7 @@ ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(Browsi
 Optional<CanonicalTraversable&> Application::create_traversable_for_extension_popup(ViewImplementation const& owner_view, StringView extension_id)
 {
     auto extension = extension_registry().find_by_id(extension_id);
-    auto process = extension ? WebContentClient::process_hosting_extension(extension->uuid(), owner_view.session()) : nullptr;
+    auto process = extension ? WebContentClient::process_hosting_extension(extension->uuid(), session_for_extension_pages(owner_view)) : nullptr;
     if (!process)
         return {};
     return process->open_page_for_fresh_top_level_traversable().traversable();
@@ -4574,6 +4773,7 @@ void Application::schedule_permission_expiry()
     consider(*m_default_session->permission_manager);
     if (auto private_session = m_private_session.strong_ref())
         consider(*private_session->permission_manager);
+    for_each_container_session([&](BrowsingSession& session) { consider(*session.permission_manager); });
 
     if (!deadline.has_value()) {
         if (m_permission_expiry_timer)
@@ -4587,6 +4787,7 @@ void Application::schedule_permission_expiry()
             m_default_session->permission_manager->run_expiry();
             if (auto private_session = m_private_session.strong_ref())
                 private_session->permission_manager->run_expiry();
+            for_each_container_session([](BrowsingSession& session) { session.permission_manager->run_expiry(); });
             schedule_permission_expiry();
         });
     }
@@ -4617,7 +4818,7 @@ Core::GeolocationAuthorization Application::geolocation_authorization()
 
 void Application::update_permission_defaults()
 {
-    // A private session reads its defaults from the ordinary one.
+    // A private session and those of containers read their defaults from the ordinary one.
     for (auto name : Web::Permissions::PERMISSION_NAMES) {
         auto state = [&]() {
             switch (settings().permission_policy(name)) {

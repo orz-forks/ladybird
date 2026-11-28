@@ -20,6 +20,11 @@ public:
     {
     }
 
+    explicit UIRequestSession(BrowsingSession& session)
+        : m_session(session.make_weak_ptr())
+    {
+    }
+
     UIRequestSession(IsPrivate is_private, BrowsingSession* private_session)
     {
         if (is_private == IsPrivate::No) {

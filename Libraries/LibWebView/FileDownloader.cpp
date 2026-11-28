@@ -103,8 +103,9 @@ private:
 struct FileDownloader::ActiveDownload {
     AK_ALLOC_WITH_KMALLOC;
 
-    ActiveDownload(IsPrivate is_private, BrowsingSession* private_session, NonnullOwnPtr<Core::File> file, LexicalPath temporary_destination)
-        : request_session(is_private, private_session)
+    ActiveDownload(IsPrivate is_private, BrowsingSession* private_session, RefPtr<BrowsingSession> container_session, NonnullOwnPtr<Core::File> file, LexicalPath temporary_destination)
+        : container_session(move(container_session))
+        , request_session(this->container_session ? UIRequestSession { *this->container_session } : UIRequestSession { is_private, private_session })
         , file(move(file))
         , temporary_destination(move(temporary_destination))
     {
@@ -119,6 +120,9 @@ struct FileDownloader::ActiveDownload {
 
     // A transfer can outlive its private windows. Keep the original network context for redirects and ranges.
     RefPtr<BrowsingSession> detached_session;
+    // A download of a container makes its own requests in the container's session, with its cookies and through its
+    // proxy, and keeps the session and its RequestServers until it is over.
+    RefPtr<BrowsingSession> container_session;
     UIRequestSession request_session;
     Vector<Segment> segments;
     RefPtr<AdoptedResponseObserver> response_observer;
@@ -228,6 +232,7 @@ static String status_to_error_string(Optional<Requests::NetworkError> const& net
 FileDownloader::DownloadSource::DownloadSource(BrowsingSession& session)
     : is_private(session.is_private())
     , private_session(is_private == IsPrivate::Yes ? &session : nullptr)
+    , container_session(session.container().has_value() ? &session : nullptr)
 {
 }
 
@@ -976,13 +981,14 @@ void FileDownloader::restart_download_from_zero(u64 download_id, String reason_i
 
 u64 FileDownloader::start_download(DownloadSource const& source, URL::URL const& url, LexicalPath destination, Optional<u64> total_size, MayReplaceDestination may_replace_destination, Optional<RetryRequest> retry_request)
 {
-    auto const& [is_private, private_session] = source;
+    auto const& [is_private, private_session, container_session] = source;
     auto download_id = m_next_download_id++;
 
     m_downloads.append(Download {
         .id = download_id,
         .is_private = is_private,
         .private_session_id = private_session ? Optional<u64> { private_session->id() } : OptionalNone {},
+        .container = container_session ? container_session->container() : Optional<String> {},
         .url = url,
         .destination = move(destination),
         .total_size = total_size,
@@ -1001,14 +1007,14 @@ u64 FileDownloader::start_download(DownloadSource const& source, URL::URL const&
     if (!download.is_detached)
         notify_download_added(download);
 
-    if (auto* active = create_active_download(download, may_replace_destination, private_session.ptr()); active && download.is_detached) {
+    if (auto* active = create_active_download(download, may_replace_destination, private_session.ptr(), container_session); active && download.is_detached) {
         active->detached_session = private_session;
         notify_detached_downloads_changed();
     }
     return download_id;
 }
 
-FileDownloader::ActiveDownload* FileDownloader::create_active_download(Download const& download, MayReplaceDestination may_replace_destination, BrowsingSession* private_session)
+FileDownloader::ActiveDownload* FileDownloader::create_active_download(Download const& download, MayReplaceDestination may_replace_destination, BrowsingSession* private_session, RefPtr<BrowsingSession> container_session)
 {
     auto download_id = download.id;
     auto temporary_destination = temporary_destination_for(download.destination, download_id);
@@ -1020,7 +1026,7 @@ FileDownloader::ActiveDownload* FileDownloader::create_active_download(Download 
     auto file = file_or_error.release_value();
     mark_as_downloaded(*file, temporary_destination, download.is_private);
 
-    auto active = make<ActiveDownload>(download.is_private, private_session, move(file), temporary_destination);
+    auto active = make<ActiveDownload>(download.is_private, private_session, move(container_session), move(file), temporary_destination);
     active->may_replace_destination = may_replace_destination == MayReplaceDestination::Yes;
     m_active_downloads.set(download_id, move(active));
 
@@ -1057,13 +1063,14 @@ void FileDownloader::finish_pending_download(u64 id)
 
 u64 FileDownloader::add_failed_download(DownloadSource const& source, URL::URL const& url, LexicalPath destination, String error)
 {
-    auto const& [is_private, private_session] = source;
+    auto const& [is_private, private_session, container_session] = source;
     auto download_id = m_next_download_id++;
 
     m_downloads.append(Download {
         .id = download_id,
         .is_private = is_private,
         .private_session_id = private_session ? Optional<u64> { private_session->id() } : OptionalNone {},
+        .container = container_session ? container_session->container() : Optional<String> {},
         .url = url,
         .destination = move(destination),
         .total_size = {},
@@ -1419,6 +1426,7 @@ void FileDownloader::retry_download(u64 id)
         .id = id,
         .is_private = download->is_private,
         .private_session_id = download->private_session_id,
+        .container = download->container,
         .url = download->url,
         .destination = download->destination,
         .total_size = {},
@@ -1437,7 +1445,11 @@ void FileDownloader::retry_download(u64 id)
             return;
         }
     }
-    auto* active = create_active_download(*download, retry_request.may_replace_destination, private_session.ptr());
+    // NB: The container's session may have ended since, and another one goes on with the container's site data.
+    RefPtr<BrowsingSession> container_session;
+    if (download->container.has_value())
+        container_session = Application::session_for_container(*download->container);
+    auto* active = create_active_download(*download, retry_request.may_replace_destination, private_session.ptr(), move(container_session));
     if (!active)
         return;
 
@@ -1498,7 +1510,7 @@ void FileDownloader::persist_download_snapshot(u64 id, PersistUrgency urgency)
     if (!download || !active)
         return;
 
-    if (download->is_private == IsPrivate::Yes)
+    if (download->is_private == IsPrivate::Yes || download->container.has_value())
         return;
 
     if (!download->can_resume || !download->total_size.has_value() || !status_is_active(download->status))

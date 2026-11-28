@@ -99,6 +99,7 @@ Vector<ProcessSnapshot> process_snapshots(ProcessManager& manager)
             .pid = statistics.pid,
             .type = process.type(),
             .is_private = process.is_private(),
+            .container = process.container(),
             .title = process.title(),
             .site_url = process.site_url(),
             .owner_child_id = process.owner_child_id(),

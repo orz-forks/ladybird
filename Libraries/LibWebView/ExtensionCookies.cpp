@@ -149,6 +149,8 @@ void handle_request(WebContentPage& page, Extension const& extension, ExtensionA
             reply(move(answer.value), {});
     };
     // NB: The private store is open to an extension that runs in private windows, while there is a private session.
+    // FIXME: Give each container a store, as the contextual identities of Firefox have. Until then, an extension finds
+    //        neither the cookies nor the tabs of a container in any store.
     auto& jar = *Application::default_session().cookie_jar;
     auto private_session = extension.may_run_in(IsPrivate::Yes) ? Application::private_session_if_open() : nullptr;
     auto jar_of = [&](StringView cookie_json) -> CookieJar* {
@@ -163,12 +165,12 @@ void handle_request(WebContentPage& page, Extension const& extension, ExtensionA
     Optional<Vector<u64>> private_tab_ids;
     if (private_session) {
         append_candidate_cookies(candidates, *private_session->cookie_jar, IsPrivate::Yes, function_name, arguments_json);
-        private_tab_ids = ExtensionTabs::tab_ids(IsPrivate::Yes);
+        private_tab_ids = ExtensionTabs::tab_ids(*private_session);
     }
     Optional<ReadonlySpan<u64>> private_tab_span;
     if (private_tab_ids.has_value())
         private_tab_span = private_tab_ids->span();
-    auto answer = extension.handle_cookies_request(function_name, arguments_json, candidates.serialized(), ExtensionTabs::tab_ids(IsPrivate::No), private_tab_span, page.client().is_private());
+    auto answer = extension.handle_cookies_request(function_name, arguments_json, candidates.serialized(), ExtensionTabs::tab_ids(Application::default_session()), private_tab_span, page.client().is_private());
     switch (answer.kind) {
     case ExtensionCookiesAnswer::Kind::Result:
         respond({ ExtensionAPIAnswer::Kind::Result, move(answer.value) });

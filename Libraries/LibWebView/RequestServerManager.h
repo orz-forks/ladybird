@@ -155,8 +155,8 @@ public:
 
     NonnullRefPtr<Core::Promise<Requests::CacheSizes>> estimate_cache_size_accessed_since(UnixDateTime since);
     NonnullRefPtr<Core::Promise<Empty>> clear_cache(UnixDateTime since);
-    // Clears what the disk cache keeps of the documents whose top-level site is the one given.
-    void clear_cache_of_site(Utf16String const& site);
+    // Clears what the session's disk cache keeps of the documents whose top-level site is the one given.
+    void clear_cache_of_site(BrowsingSession const&, Utf16String const& site);
 
     bool uses_site_request_servers() const { return m_maximum_site_instances > 0; }
 
@@ -165,6 +165,10 @@ public:
     void retire_without_delay_once_disconnected(int client_id);
 
     void retire_session(BrowsingSession&);
+
+    // Whether the session's RequestServers keep a cache on disk: those of a private session or a temporary container
+    // keep nothing there.
+    static bool session_keeps_disk_cache(BrowsingSession const&);
 
 private:
     ErrorOr<NonnullRefPtr<RequestServerInstance>> launch(NonnullRefPtr<BrowsingSession>, Optional<Utf16String> site);
@@ -175,7 +179,7 @@ private:
     void retire_idle_instances();
 
     ByteString sites_directory() const;
-    ByteString cache_path_for_site(Utf16String const& site) const;
+    ByteString cache_path_for_site(BrowsingSession const&, Utf16String const& site) const;
     ByteBuffer load_or_create_site_cache_key() const;
     bool is_live_cache_path(ByteString const&) const;
     Vector<ByteString> dormant_site_cache_paths();

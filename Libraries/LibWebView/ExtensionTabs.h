@@ -110,8 +110,8 @@ bool is_tab(ViewImplementation const&);
 // Whether the extension sees the view as a tab.
 bool is_tab_of(Extension const&, ViewImplementation const&);
 
-// The tabs of the sessions that are as private as given.
-Vector<u64> tab_ids(IsPrivate);
+// The tabs of the session.
+Vector<u64> tab_ids(BrowsingSession const&);
 // The tabs that the extension sees.
 WEBVIEW_API Vector<u64> tab_ids_of(Extension const&);
 bool when_placed(WebContentPage&, ReadonlySpan<u64> tab_ids, Function<void()>&& callback);

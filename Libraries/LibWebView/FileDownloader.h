@@ -66,6 +66,8 @@ public:
         IsPrivate is_private { IsPrivate::No };
         // Standalone downloads don't belong to a window's private session.
         Optional<u64> private_session_id {};
+        // The container whose session makes the download's requests.
+        Optional<String> container {};
         URL::URL url;
         LexicalPath destination;
         DownloadStatus status { DownloadStatus::InProgress };
@@ -73,8 +75,9 @@ public:
         Optional<u64> total_size;
         Optional<String> error;
 
-        // Private partial files cannot be restored after the browser quits.
-        bool can_resume_after_quit() const { return is_private == IsPrivate::No && can_resume; }
+        // Private partial files cannot be restored after the browser quits. Neither can those of a container, as the
+        // records of unfinished downloads do not name a session, and the ordinary one would go on with them.
+        bool can_resume_after_quit() const { return is_private == IsPrivate::No && !container.has_value() && can_resume; }
 
         bool is_detached { false };
         bool can_resume { false };
@@ -117,6 +120,7 @@ public:
 
         IsPrivate is_private;
         RefPtr<BrowsingSession> private_session;
+        RefPtr<BrowsingSession> container_session;
     };
 
     u64 download_file(DownloadSource const&, URL::URL const&, LexicalPath, MayReplaceDestination = MayReplaceDestination::No);
@@ -175,7 +179,7 @@ private:
 
     Download* mutable_download_or_null(u64 id);
     ActiveDownload* active_download(u64 id);
-    ActiveDownload* create_active_download(Download const&, MayReplaceDestination, BrowsingSession* private_session);
+    ActiveDownload* create_active_download(Download const&, MayReplaceDestination, BrowsingSession* private_session, RefPtr<BrowsingSession> container_session);
     void start_download_request(u64 id, URL::URL const&);
     void follow_download_redirect(u64 id, HTTP::HeaderList const&);
     void attach_request_to_download(u64 id, size_t segment_index, NonnullRefPtr<Requests::Request>,

@@ -1120,11 +1120,12 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
     dump_session_history("load"sv);
 }
 
-Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extension(Web::HTML::ActivateTab activate_tab, IsPrivate is_private)
+Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extension(Web::HTML::ActivateTab activate_tab, IsPrivate is_private, StaysInContainer stays_in_container)
 {
     // NB: A background page is in no window, so the tabs it opens go to the active one, unless that is private. A tab
     //     opens next to this view only if it is as private, and a private tab opens only next to a private view.
-    auto const* related_view = is_extension_background_page() || is_private != m_is_private ? nullptr : this;
+    auto leaves_container = session().container().has_value() && stays_in_container == StaysInContainer::No;
+    auto const* related_view = is_extension_background_page() || is_private != m_is_private || leaves_container ? nullptr : this;
     if (related_view || is_private == IsPrivate::No) {
         if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, related_view ? Application::MayBePrivate::Yes : Application::MayBePrivate::No); view.has_value())
             return view;
@@ -6847,7 +6848,10 @@ void ViewImplementation::did_request_link_context_menu(Badge<WebContentPage>, We
 
 static void choose_download_destination(BrowsingSession& session, ByteString const& suggested_filename, Function<void(WebContentPage::ChosenDownloadDestination)> on_chosen)
 {
-    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([weak_session = session.make_weak_ptr(), on_chosen = move(on_chosen)](auto const& path) {
+    // NB: A download of a container goes on if its tab closes while the user still chooses, as one of the ordinary
+    //     session does.
+    RefPtr<BrowsingSession> container_session = session.container().has_value() ? &session : nullptr;
+    Application::the().path_for_downloaded_file(suggested_filename)->when_resolved([weak_session = session.make_weak_ptr(), container_session = move(container_session), on_chosen = move(on_chosen)](auto const& path) {
         auto session = weak_session.strong_ref();
         if (!session || !session->may_start_download()) {
             Application::the().display_error_dialog("The download was canceled because the private browsing session ended."sv);

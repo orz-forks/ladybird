@@ -348,9 +348,14 @@ public:
     void answer_certificate_warning(Badge<CertificateUI>, URL::URL const& url, StringView fingerprint, bool trust);
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
     void open_url_in_new_window(URL::URL const&, IsPrivate);
+    // Whether a tab that opens next to a tab of a container is in that container, rather than in the ordinary session.
+    enum class StaysInContainer : u8 {
+        No,
+        Yes,
+    };
     // Opens a blank tab that an extension asked for from this view: one of the application's, or a view of this view's
     // own if the application has none, as in a headless browser.
-    Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, IsPrivate);
+    Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, IsPrivate, StaysInContainer = StaysInContainer::Yes);
     void load(Web::HTML::PreparedNavigationDescriptor);
     void load(WebContentPage::NavigationFromPage);
     void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab);

@@ -2060,7 +2060,7 @@ void WebContentPage::did_send_extension_api_request(Web::HTML::CrossProcessId do
             cache_use = Requests::RequestClient::HostCacheUse::Only;
         else if (lookup.get_bool("bypassCache"sv).value_or(false))
             cache_use = Requests::RequestClient::HostCacheUse::Bypass;
-        auto instance = Application::request_server_manager().browser_instance(Application::default_session());
+        auto instance = Application::request_server_manager().browser_instance(client().session());
         if (instance.is_error() || !instance.value()->ui_client().is_open())
             on_resolved({}, {});
         else

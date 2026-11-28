@@ -18,6 +18,7 @@
 #include <AK/Weakable.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
+#include <LibURL/ExtensionScheme.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/CanonicalNavigable.h>
 #include <LibWebView/CanonicalTraversable.h>
@@ -1214,11 +1215,11 @@ Vector<u64> tab_ids_of(Extension const& extension)
     return ids;
 }
 
-Vector<u64> tab_ids(IsPrivate is_private)
+Vector<u64> tab_ids(BrowsingSession const& session)
 {
     Vector<u64> ids;
     for (auto const& placed : placed_tab_views()) {
-        if (placed.view->is_private() == is_private)
+        if (&placed.view->session() == &session)
             ids.append(placed.view->view_id());
     }
     return ids;
@@ -1240,11 +1241,11 @@ ErrorOr<void, String> open_options_page(Extension const& extension, Optional<Vie
     // INTEROP: A tab that shows the options page already is shown, rather than another one opened.
     // NB: That is any tab, also one that the UI did not report in a window yet, as one opened by the call before.
     // NB: Only a tab as private as the opener counts, so that the options page never brings another kind of window
-    //     forward.
-    auto is_private = opener.has_value() ? opener->is_private() : IsPrivate::No;
+    //     forward. An options page opens in no container, as the extension keeps its settings in the ordinary session.
+    auto& session = opener.has_value() ? Application::session_for_extension_pages(*opener) : Application::default_session();
     Optional<ViewImplementation&> showing;
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
-        if (!is_tab(view) || view.is_private() != is_private || !view.url().equals(*url, URL::ExcludeFragment::Yes))
+        if (!is_tab(view) || &view.session() != &session || !view.url().equals(*url, URL::ExcludeFragment::Yes))
             return IterationDecision::Continue;
         showing = view;
         return IterationDecision::Break;
@@ -1255,12 +1256,12 @@ ErrorOr<void, String> open_options_page(Extension const& extension, Optional<Vie
     }
     // NB: The tab that was opened for the options page shows about:blank until it loads the page, and also once
     //     something navigates it there. It loads the options page again, so that it never stays blank.
-    if (auto opened = opened_tabs->get(extension.id()).value_or(nullptr); opened && opened->url() == URL::about_blank() && is_tab(*opened) && opened->is_private() == is_private) {
+    if (auto opened = opened_tabs->get(extension.id()).value_or(nullptr); opened && opened->url() == URL::about_blank() && is_tab(*opened) && &opened->session() == &session) {
         opened->load_from_browser_ui(*url);
         show(*opened);
         return {};
     }
-    auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, is_private) : Optional<ViewImplementation&> {};
+    auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, session.is_private(), ViewImplementation::StaysInContainer::No) : Optional<ViewImplementation&> {};
     if (!view.has_value())
         return "The tab could not be opened"_string;
     opened_tabs->set(extension.id(), view->make_weak_ptr());
@@ -1674,7 +1675,9 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
             if (auto in_window = active_tab_of(window_id); in_window.has_value())
                 opener = in_window;
         }
-        auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(action.active == true ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, opener->is_private()) : Optional<ViewImplementation&> {};
+        // NB: A page of an extension opens in no container, as the extension keeps its data in the ordinary session.
+        auto stays_in_container = action.url.has_value() && URL::is_extension_scheme(action.url->scheme()) ? ViewImplementation::StaysInContainer::No : ViewImplementation::StaysInContainer::Yes;
+        auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(action.active == true ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, opener->is_private(), stays_in_container) : Optional<ViewImplementation&> {};
         if (!view.has_value()) {
             reject("The tab could not be opened"_string);
             return;

@@ -175,7 +175,8 @@ void launch(Extension const& extension, WebContentPage& page, Web::HTML::CrossPr
         if (auto tab_id = ExtensionTabs::tab_of_page(page); tab_id.has_value())
             opener = ViewImplementation::find_view_by_id(*tab_id);
     }
-    auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, IsPrivate::No) : Optional<ViewImplementation&> {};
+    // NB: The user signs in to the ordinary session, which a flow that is not interactive uses too, not to a container.
+    auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, IsPrivate::No, ViewImplementation::StaysInContainer::No) : Optional<ViewImplementation&> {};
     if (!view.has_value() || !ExtensionTabs::is_tab(*view) || view->is_private() == IsPrivate::Yes) {
         flow.answer("Couldn't open a sign-in tab"_string);
         return;

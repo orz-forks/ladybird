@@ -255,7 +255,7 @@ public:
 
 private:
     HeadlessExtensionPopupView(Core::AnonymousBuffer theme, ViewImplementation& owner_view)
-        : HeadlessWebView(move(theme), ExtensionPopup::minimum_size.to_type<Web::DevicePixels>(), owner_view.session())
+        : HeadlessWebView(move(theme), ExtensionPopup::minimum_size.to_type<Web::DevicePixels>(), Application::session_for_extension_pages(owner_view))
     {
         m_is_extension_popup = true;
         set_owner_view(owner_view);

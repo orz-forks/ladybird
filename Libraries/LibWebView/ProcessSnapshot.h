@@ -55,6 +55,8 @@ struct ProcessSnapshot {
     pid_t pid { 0 };
     ProcessType type { ProcessType::Browser };
     IsPrivate is_private { IsPrivate::No };
+    // None for a process of no container, and for one that every container shares.
+    Optional<String> container;
     Optional<Utf16String> title;
     Optional<URL::URL> site_url;
     Optional<u64> owner_child_id;
