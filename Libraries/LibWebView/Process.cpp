@@ -132,12 +132,14 @@ Vector<ByteString> Process::helper_process_environment(ProcessType type)
         "PULSE_RUNTIME_PATH"sv,
         "PULSE_SERVER"sv,
     };
-    // Mesa, its drivers, libgbm, libva, NVIDIA's driver and the Vulkan loader read these to select and configure the GPU
-    // driver.
+    // Mesa, its drivers, libdrm, libgbm, libva, NVIDIA's driver and the Vulkan loader read these to select and configure
+    // the GPU driver.
     static constexpr Array gpu_prefixes {
         "ACO_"sv,
+        "AMDGPU_ASIC_ID_TABLE_PATHS"sv,
         "AMD_"sv,
         "ANV_"sv,
+        "DRIRC_CONFIGDIR"sv,
         "DRI_PRIME"sv,
         "GBM_"sv,
         "INTEL_"sv,
