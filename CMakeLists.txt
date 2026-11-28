@@ -151,3 +151,11 @@ add_custom_target(check-style
     COMMAND ${Python3_EXECUTABLE} "${ladybird_SOURCE_DIR}/Meta/Linters/check_style.py"
     USES_TERMINAL
 )
+
+get_directory_property(parasol_compile_definitions DIRECTORY "${LADYBIRD_SOURCE_DIR}" COMPILE_DEFINITIONS)
+get_directory_property(parasol_compile_options DIRECTORY "${LADYBIRD_SOURCE_DIR}" COMPILE_OPTIONS)
+file(CONFIGURE OUTPUT "${CMAKE_BINARY_DIR}/LadybirdBuildFlags.cmake" CONTENT
+"set(LADYBIRD_COMPILE_DEFINITIONS [==[@parasol_compile_definitions@]==])
+set(LADYBIRD_COMPILE_OPTIONS [==[@parasol_compile_options@]==])
+" @ONLY)
+install(FILES "${CMAKE_BINARY_DIR}/LadybirdBuildFlags.cmake" DESTINATION share/Ladybird)
