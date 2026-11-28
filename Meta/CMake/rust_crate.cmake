@@ -14,7 +14,7 @@ if (WIN32 AND RUSTC_WRAPPER MATCHES "sccache")
 endif()
 
 # Compiler flags shared by Rust libraries, binaries, and tests.
-set(RUSTC_TARGET_FLAGS -Dwarnings -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS})
+set(RUSTC_TARGET_FLAGS -Csymbol-mangling-version=v0 ${RUSTC_TARGET_CPU_FLAGS} ${RUSTC_TARGET_FRAME_POINTER_FLAGS})
 if (BUILD_SHARED_LIBS)
     list(APPEND RUSTC_TARGET_FLAGS --cfg ladybird_shared_libs)
 endif()
