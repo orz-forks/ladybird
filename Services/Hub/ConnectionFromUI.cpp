@@ -518,6 +518,22 @@ void ConnectionFromUI::view_request_selected_text(u64 view_id, u64 request_id)
     });
 }
 
+void ConnectionFromUI::view_set_app_settings(u64 view_id, Web::AppSettings settings)
+{
+    if (auto* view = find_view(view_id))
+        view->set_app_settings(move(settings));
+}
+
+void ConnectionFromUI::view_evaluate_javascript(u64 view_id, u64 request_id, String source)
+{
+    auto* view = find_view(view_id);
+    if (!view) {
+        async_view_evaluate_javascript_result(view_id, request_id, {}, {}, WebView::ViewImplementation::EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
+        return;
+    }
+    view->evaluate_javascript(request_id, move(source));
+}
+
 void ConnectionFromUI::view_request_close_preflight(u64 view_id, u64 request_id)
 {
     auto* view = find_view(view_id);

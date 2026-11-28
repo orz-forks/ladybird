@@ -84,6 +84,9 @@ private:
     virtual void app_open_new_tab(Vector<URL::URL> urls) override;
     virtual void app_open_new_window(Vector<URL::URL> urls) override;
     virtual void view_selected_text(u64 view_id, u64 request_id, Optional<ByteString> text) override;
+    virtual void view_navigation_blocked(u64 view_id, URL::URL url, bool user_initiated) override;
+    virtual void view_page_message(u64 view_id, String origin, JsonValue data) override;
+    virtual void view_evaluate_javascript_result(u64 view_id, u64 request_id, Optional<JsonValue> value, Optional<String> error, u8 error_kind) override;
     virtual void view_close_preflight_finished(u64 view_id, u64 request_id, bool may_close) override;
     virtual void view_page_dumps(u64 view_id, u64 request_id, Optional<String> dumps) override;
     virtual void platform_features_description(u64 request_id, ByteString description) override;

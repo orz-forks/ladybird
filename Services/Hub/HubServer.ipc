@@ -13,6 +13,7 @@
 #include <LibGfx/Size.h>
 #include <LibURL/Origin.h>
 #include <LibURL/URL.h>
+#include <LibWebCommon/AppSettings.h>
 #include <LibWebCommon/CSS/PreferredContrast.h>
 #include <LibWebCommon/CSS/PreferredMotion.h>
 #include <LibWebCommon/HTML/ActivateTab.h>
@@ -213,6 +214,8 @@ endpoint HubServer
     view_file_picker_closed(u64 view_id, Vector<Web::HTML::SelectedFile> selected_files) =|
     view_save_screenshot(u64 view_id, Gfx::ShareableBitmap bitmap) =|
     view_request_selected_text(u64 view_id, u64 request_id) =|
+    view_set_app_settings(u64 view_id, Web::AppSettings settings) =|
+    view_evaluate_javascript(u64 view_id, u64 request_id, String source) =|
     view_request_close_preflight(u64 view_id, u64 request_id) =|
     view_request_page_dumps(u64 view_id, u64 request_id) =|
     request_platform_features_description(u64 request_id) =|

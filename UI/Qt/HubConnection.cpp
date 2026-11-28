@@ -736,6 +736,19 @@ void HubConnection::view_selected_text(u64 view_id, u64 request_id, Optional<Byt
         view->did_get_selected_text(request_id, move(text));
 }
 
+// NB: The browser's own views keep to no origins, run no scripts of an embedder's, and take no messages from pages.
+void HubConnection::view_navigation_blocked(u64, URL::URL, bool)
+{
+}
+
+void HubConnection::view_page_message(u64, String, JsonValue)
+{
+}
+
+void HubConnection::view_evaluate_javascript_result(u64, u64, Optional<JsonValue>, Optional<String>, u8)
+{
+}
+
 void HubConnection::view_close_preflight_finished(u64 view_id, u64 request_id, bool may_close)
 {
     if (auto* view = RemoteView::find(view_id))

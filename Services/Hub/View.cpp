@@ -363,6 +363,21 @@ void View::forward_callbacks_to_ui(bool is_tab)
         }
     };
 
+    on_navigation_blocked = [this](URL::URL const& url, Web::HTML::UserNavigationInvolvement user_involvement) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_navigation_blocked(view_id(), url, user_involvement != Web::HTML::UserNavigationInvolvement::None);
+    };
+
+    on_page_message = [this](URL::Origin const& origin, JsonValue const& data) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_page_message(view_id(), origin.serialize(), data);
+    };
+
+    on_evaluate_javascript_result = [this](u64 request_id, Optional<JsonValue> const& value, Optional<String> const& error, u8 error_kind) {
+        if (auto* ui = ConnectionFromUI::the())
+            ui->async_view_evaluate_javascript_result(view_id(), request_id, value, error, error_kind);
+    };
+
     on_loading_state_change = [this](auto const&... arguments) {
         if (auto* ui = ConnectionFromUI::the()) {
             push_state_to_ui();
