@@ -179,6 +179,27 @@ static Optional<ByteString> substitute_origin(StringView entry, StringView origi
     }
 }
 
+// libdrm_amdgpu reads amdgpu.ids, the table of AMD GPU names, when a driver opens an AMD device, which is after Landlock
+// is in place. It looks in share/libdrm of the prefix that it was built with. A distribution's is /usr/share/libdrm,
+// which is allowed already, but a libdrm that a driver finds through its RUNPATH, as with Nix, has a prefix of its own.
+// Without the table, the driver calls the GPU "AMD Unknown".
+static ErrorOr<void> add_amdgpu_ids_path_for_library(Vector<PathRule>& paths, ByteString const& library_path)
+{
+    // NB: The library is usually a symbolic link to its versioned name, and the prefix is that of where it really is.
+    char resolved_path[PATH_MAX];
+    if (realpath(library_path.characters(), resolved_path) == nullptr)
+        return {};
+
+    // NB: Such a libdrm is in <prefix>/lib or <prefix>/lib64. A multiarch directory such as /usr/lib/x86_64-linux-gnu
+    //     leads to a share directory that does not exist, which we skip.
+    LexicalPath library_directory { LexicalPath::dirname(resolved_path) };
+    auto table_directory = LexicalPath::join(library_directory.dirname(), "share/libdrm"sv).string();
+    auto metadata = Core::System::stat(table_directory);
+    if (metadata.is_error() || !S_ISDIR(metadata.value().st_mode))
+        return {};
+    return add_path_if_exists(paths, table_directory, PathRule::Access::ReadOnly);
+}
+
 // A library built by Nix, for example, finds each library that it needs in a directory of its own, which its DT_RUNPATH
 // names. The dynamic loader looks for an object's DT_NEEDED entries in the directories of that object's own DT_RUNPATH,
 // or of its DT_RPATH if it has no DT_RUNPATH, and then in the system's, which are allowed already. A driver is loaded
@@ -229,6 +250,8 @@ static ErrorOr<void> add_library_dependency_paths(Vector<PathRule>& paths, ByteS
             // The name is often a symbolic link, which may point into another directory, and Landlock checks the file
             // that it points to.
             TRY(add_path_if_exists(paths, dependency_path, PathRule::Access::ReadOnly));
+            if (name.starts_with("libdrm_amdgpu.so"sv))
+                TRY(add_amdgpu_ids_path_for_library(paths, dependency_path));
             TRY(add_library_dependency_paths(paths, dependency_path, visited));
             break;
         }
@@ -440,6 +463,25 @@ static ErrorOr<void> add_mesa_user_configuration_paths(Vector<PathRule>& paths)
     return {};
 }
 
+// libdrm_amdgpu looks for amdgpu.ids in each directory in AMDGPU_ASIC_ID_TABLE_PATHS before its own share/libdrm. It
+// opens nothing else there, so we allow only that file.
+static ErrorOr<void> add_amdgpu_ids_paths_from_environment(Vector<PathRule>& paths)
+{
+    auto table_directories = Core::Environment::get("AMDGPU_ASIC_ID_TABLE_PATHS"sv);
+    if (!table_directories.has_value())
+        return {};
+    for (auto directory : table_directories->split_view(':')) {
+        if (!directory.starts_with('/'))
+            continue;
+        auto table_path = LexicalPath::join(directory, "amdgpu.ids"sv).string();
+        auto metadata = Core::System::stat(table_path);
+        if (metadata.is_error() || !S_ISREG(metadata.value().st_mode))
+            continue;
+        TRY(add_path_if_exists(paths, table_path, PathRule::Access::ReadOnly));
+    }
+    return {};
+}
+
 // A shader cache only makes the driver faster. If we cannot create or open its directory, for example because another
 // user owns it, we leave it out and the driver runs without its disk cache.
 static ErrorOr<void> add_shader_cache_path(Vector<PathRule>& paths, ByteString const& path)
@@ -517,6 +559,7 @@ ErrorOr<void> add_gpu_driver_paths(Vector<PathRule>& paths)
     TRY(add_loader_manifest_paths(paths, visited));
     TRY(add_gbm_backend_paths(paths, visited));
     TRY(add_mesa_user_configuration_paths(paths));
+    TRY(add_amdgpu_ids_paths_from_environment(paths));
 
     // NB: GPU drivers read these while they set up and while they run. They used to do the setup before Landlock was in
     //     place, and in threads that it never confined.

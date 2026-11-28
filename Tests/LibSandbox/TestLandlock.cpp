@@ -670,3 +670,36 @@ TEST_CASE(gpu_driver_paths_allow_the_driconf_of_the_user_and_in_drirc_configdir)
     EXPECT(!allows_reading(rules, "relative/conf"sv));
     EXPECT(!allows_reading(rules, directory.path("missing"sv)));
 }
+
+TEST_CASE(gpu_driver_paths_allow_the_asic_id_table_of_the_libdrm_amdgpu_that_a_driver_loads)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "driver"sv, "libdrm"sv, "libdrm/lib"sv, "libdrm/share"sv, "libdrm/share/libdrm"sv });
+    directory.make_directories({ "other"sv, "other/lib"sv, "other/share"sv, "other/share/libdrm"sv });
+
+    write_elf_library(directory.path("driver/libvulkan_test.so"sv), { .needed = { "libdrm_amdgpu.so.1", "libother.so" }, .runpath = ByteString::formatted("{}:{}", directory.path("libdrm/lib"sv), directory.path("other/lib"sv)) });
+    write_elf_library(directory.path("libdrm/lib/libdrm_amdgpu.so.1.0.0"sv), { .needed = {} });
+    VERIFY(symlink("libdrm_amdgpu.so.1.0.0", directory.path("libdrm/lib/libdrm_amdgpu.so.1"sv).characters()) == 0);
+    create_empty_file(directory.path("libdrm/share/libdrm/amdgpu.ids"sv));
+    write_elf_library(directory.path("other/lib/libother.so"sv), { .needed = {} });
+    write_driver_manifest(directory.path("driver.json"sv), "driver/libvulkan_test.so"sv);
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("driver.json"sv));
+    EXPECT(allows_reading(rules, directory.path("libdrm/share/libdrm"sv)));
+    // Only libdrm_amdgpu reads the table.
+    EXPECT(!allows_reading(rules, directory.path("other/share/libdrm"sv)));
+}
+
+TEST_CASE(gpu_driver_paths_allow_the_asic_id_tables_in_amdgpu_asic_id_table_paths)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "ids-a"sv, "ids-b"sv });
+    create_empty_file(directory.path("ids-a/amdgpu.ids"sv));
+
+    ScopedEnvironmentVariable table_directories { "AMDGPU_ASIC_ID_TABLE_PATHS", ByteString::formatted("relative/ids:{}::{}", directory.path("ids-a"sv), directory.path("ids-b"sv)) };
+    auto rules = gpu_driver_rules_for(directory, directory.path("no-drivers"sv));
+    EXPECT(allows_reading(rules, directory.path("ids-a/amdgpu.ids"sv)));
+    EXPECT(!allows_reading(rules, directory.path("ids-b/amdgpu.ids"sv)));
+    EXPECT(!allows_reading(rules, directory.path("ids-b"sv)));
+    EXPECT(!allows_reading(rules, "relative/ids/amdgpu.ids"sv));
+}
