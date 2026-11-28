@@ -20,7 +20,9 @@
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibSandbox/Sandbox.h>
+#include <limits.h>
 #include <link.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace Sandbox {
@@ -234,6 +236,34 @@ static ErrorOr<void> add_library_dependency_paths(Vector<PathRule>& paths, ByteS
     return {};
 }
 
+// Mesa's drivers read driconf from the drirc.d in the data directory that Mesa was built with, which is after Landlock
+// is in place. Mesa installs its Vulkan driver manifests into vulkan/icd.d and its EGL vendor manifest into
+// glvnd/egl_vendor.d of that same directory, so a manifest there tells us where it is, even when it is not /usr/share,
+// as with Nix. Without it, the driver runs without the settings that Mesa keeps there for particular GPUs and apps.
+static ErrorOr<void> add_mesa_configuration_path(Vector<PathRule>& paths, StringView manifest_path)
+{
+    // NB: The manifest may be a symbolic link, as in the driver directory of NixOS. The driver reads the data directory
+    //     of the Mesa that it comes from, which is where the link points.
+    char resolved_path[PATH_MAX];
+    if (realpath(manifest_path.to_byte_string().characters(), resolved_path) == nullptr)
+        return {};
+
+    LexicalPath manifest_directory { LexicalPath::dirname(resolved_path) };
+    auto loader_directory = manifest_directory.parent();
+    auto is_vulkan_driver_manifest = manifest_directory.basename() == "icd.d"sv && loader_directory.basename() == "vulkan"sv;
+    auto is_egl_vendor_manifest = manifest_directory.basename() == "egl_vendor.d"sv && loader_directory.basename() == "glvnd"sv;
+    // A manifest anywhere else does not tell us where its driver keeps its data.
+    if (!is_vulkan_driver_manifest && !is_egl_vendor_manifest)
+        return {};
+
+    auto configuration_directory = LexicalPath::join(loader_directory.dirname(), "drirc.d"sv).string();
+    // NB: add_path_if_exists() fails on a path that we cannot stat for any reason but its absence.
+    auto metadata = Core::System::stat(configuration_directory);
+    if (metadata.is_error() || !S_ISDIR(metadata.value().st_mode))
+        return {};
+    return add_path_if_exists(paths, configuration_directory, PathRule::Access::ReadOnly);
+}
+
 // A driver or layer manifest names the library that the loader opens. A bare name is found by the dynamic loader in
 // the library directories, which are already allowed. A path, which may be relative to the manifest, can be anywhere.
 static ErrorOr<void> add_manifest_library_paths(Vector<PathRule>& paths, StringView manifest_path, HashTable<ByteString>& visited)
@@ -245,6 +275,7 @@ static ErrorOr<void> add_manifest_library_paths(Vector<PathRule>& paths, StringV
     auto manifest = JsonValue::from_string(contents);
     if (manifest.is_error() || !manifest.value().is_object())
         return {};
+    TRY(add_mesa_configuration_path(paths, manifest_path));
 
     auto add_library_path = [&](JsonObject const& entry) -> ErrorOr<void> {
         auto library_path = entry.get_string("library_path"sv);

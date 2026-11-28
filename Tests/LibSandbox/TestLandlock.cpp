@@ -597,3 +597,55 @@ TEST_CASE(gpu_driver_paths_allow_the_gbm_backends_and_what_they_load)
     EXPECT(!allows_reading(rules, directory.path("unrelated"sv)));
     EXPECT(!allows_reading(rules, "relative/gbm"sv));
 }
+
+TEST_CASE(gpu_driver_paths_allow_the_driconf_of_the_mesa_that_a_driver_manifest_comes_from)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "mesa"sv, "mesa/lib"sv, "mesa/share"sv, "mesa/share/vulkan"sv, "mesa/share/vulkan/icd.d"sv, "mesa/share/drirc.d"sv });
+
+    write_elf_library(directory.path("mesa/lib/libvulkan_test.so"sv), { .needed = {} });
+    write_driver_manifest(directory.path("mesa/share/vulkan/icd.d/test_icd.json"sv), directory.path("mesa/lib/libvulkan_test.so"sv));
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("mesa/share/vulkan/icd.d"sv));
+    EXPECT(allows_reading(rules, directory.path("mesa/share/drirc.d"sv)));
+}
+
+TEST_CASE(gpu_driver_paths_allow_the_driconf_where_a_linked_driver_manifest_points)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "store"sv, "store/lib"sv, "store/share"sv, "store/share/vulkan"sv, "store/share/vulkan/icd.d"sv, "store/share/drirc.d"sv });
+    directory.make_directories({ "env"sv, "env/share"sv, "env/share/vulkan"sv, "env/share/vulkan/icd.d"sv, "env/share/drirc.d"sv });
+
+    // The driver reads the data directory of the Mesa that it was built in, not that of the place it is linked into.
+    write_elf_library(directory.path("store/lib/libvulkan_test.so"sv), { .needed = {} });
+    write_driver_manifest(directory.path("store/share/vulkan/icd.d/test_icd.json"sv), directory.path("store/lib/libvulkan_test.so"sv));
+    VERIFY(symlink(directory.path("store/share/vulkan/icd.d/test_icd.json"sv).characters(), directory.path("env/share/vulkan/icd.d/test_icd.json"sv).characters()) == 0);
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("env/share/vulkan/icd.d"sv));
+    EXPECT(allows_reading(rules, directory.path("store/share/drirc.d"sv)));
+    EXPECT(!allows_reading(rules, directory.path("env/share/drirc.d"sv)));
+}
+
+TEST_CASE(gpu_driver_paths_allow_the_driconf_of_the_mesa_that_an_egl_vendor_manifest_comes_from)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "mesa"sv, "mesa/share"sv, "mesa/share/glvnd"sv, "mesa/share/glvnd/egl_vendor.d"sv, "mesa/share/drirc.d"sv });
+
+    write_driver_manifest(directory.path("mesa/share/glvnd/egl_vendor.d/50_test.json"sv), "libEGL_test.so.0"sv);
+
+    ScopedEnvironmentVariable vendor_directories { "__EGL_VENDOR_LIBRARY_DIRS", directory.path("mesa/share/glvnd/egl_vendor.d"sv) };
+    auto rules = gpu_driver_rules_for(directory, directory.path("no-drivers"sv));
+    EXPECT(allows_reading(rules, directory.path("mesa/share/drirc.d"sv)));
+}
+
+TEST_CASE(gpu_driver_paths_allow_no_driconf_for_a_driver_manifest_outside_a_mesa_installation)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "share"sv, "share/other"sv, "share/other/icd.d"sv, "share/drirc.d"sv });
+
+    write_elf_library(directory.path("libvulkan_test.so"sv), { .needed = {} });
+    write_driver_manifest(directory.path("share/other/icd.d/test_icd.json"sv), directory.path("libvulkan_test.so"sv));
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("share/other/icd.d"sv));
+    EXPECT(!allows_reading(rules, directory.path("share/drirc.d"sv)));
+}
