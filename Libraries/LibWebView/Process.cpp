@@ -153,12 +153,14 @@ Vector<ByteString> Process::helper_process_environment(ProcessType type)
         "PIPEWIRE_REMOTE"sv,
         "PIPEWIRE_RUNTIME_DIR"sv,
     };
-    // Mesa, its drivers, libva, NVIDIA's driver and the Vulkan loader read these to select and configure the GPU driver.
+    // Mesa, its drivers, libgbm, libva, NVIDIA's driver and the Vulkan loader read these to select and configure the GPU
+    // driver.
     static constexpr Array gpu_prefixes {
         "ACO_"sv,
         "AMD_"sv,
         "ANV_"sv,
         "DRI_PRIME"sv,
+        "GBM_"sv,
         "INTEL_"sv,
         "LIBVA_"sv,
         "MESA_"sv,
