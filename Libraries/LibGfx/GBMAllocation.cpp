@@ -70,9 +70,20 @@ static ErrorOr<GBMFunctions> load_gbm_functions()
     return functions;
 }
 
-static ErrorOr<OpenGBMDevice> open_gbm_device(dev_t render_node)
+static ErrorOr<GBMFunctions> const& gbm_functions()
 {
     static auto const functions = load_gbm_functions();
+    return functions;
+}
+
+void preload_gbm()
+{
+    (void)gbm_functions();
+}
+
+static ErrorOr<OpenGBMDevice> open_gbm_device(dev_t render_node)
+{
+    auto const& functions = gbm_functions();
     if (functions.is_error())
         return Error::copy(functions.error());
 

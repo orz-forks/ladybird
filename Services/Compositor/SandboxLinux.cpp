@@ -13,6 +13,10 @@
 #    include <LibGfx/Font/GlobalFontConfig.h>
 #endif
 
+#if defined(USE_VULKAN_DMABUF_IMAGES)
+#    include <LibGfx/GBMAllocation.h>
+#endif
+
 namespace Compositor {
 
 ErrorOr<void> restrict_filesystem(StringView resource_root)
@@ -24,6 +28,12 @@ ErrorOr<void> restrict_filesystem(StringView resource_root)
     // We ask fontconfig how to hint each font that we draw. It reads its configuration files when it starts, and they
     // can be anywhere, so it has to start before the sandbox is in place.
     (void)Gfx::GlobalFontConfig::the();
+#endif
+
+#if defined(USE_VULKAN_DMABUF_IMAGES)
+    // The dynamic loader finds libgbm through the RUNPATH of whichever library loads it, which we cannot tell from here.
+    // Once it is loaded, the directories of it and of its own libraries are allowed with those of the other loaded ones.
+    Gfx::preload_gbm();
 #endif
 
     Vector<Sandbox::PathRule> paths;
