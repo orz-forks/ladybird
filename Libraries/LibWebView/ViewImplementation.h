@@ -41,6 +41,7 @@
 #include <LibRequests/Forward.h>
 #include <LibRequests/NetworkError.h>
 #include <LibURL/Origin.h>
+#include <LibWebCommon/AppSettings.h>
 #include <LibWebCommon/Bindings/Navigation.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/RequestPriority.h>
 #include <LibWebCommon/Forward.h>
@@ -307,6 +308,15 @@ public:
     void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, IsPrivate);
     void set_next_history_visit_transition(HistoryVisitTransition transition) { m_history_visit_transition_for_next_load = transition; }
     void load_html(StringView);
+
+    // What an embedder that shows the view in its own interface asks of it: the origins its top-level navigations
+    // keep to, the scripts that run in its pages first, and the pages that may post messages to the embedder.
+    void set_app_settings(Web::AppSettings);
+    Web::AppSettings const& app_settings() const { return m_app_settings; }
+    // Asked of every top-level navigation, whether the page, the user or the UI starts it, and of where its redirects
+    // end. History traversals are not asked: the entries they go to were allowed when they were made.
+    virtual bool allows_top_level_navigation(URL::URL const&) const;
+    virtual void did_refuse_top_level_navigation(URL::URL const&, Web::HTML::UserNavigationInvolvement);
 
     void reload(BypassCache = BypassCache::No);
     void reload_for_webdriver_bidi(BypassCache, Utf16String navigation_id);
@@ -706,6 +716,7 @@ public:
     Function<void(Utf16String const& message, Utf16String const& default_)> on_request_prompt;
     Function<void(Utf16String const& message)> on_request_set_prompt_text;
     Function<void()> on_before_browser_initiated_navigation;
+    Function<void(URL::URL const&, Web::HTML::UserNavigationInvolvement)> on_navigation_blocked;
     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;
     Function<void()> on_request_accept_dialog;
     Function<void()> on_request_website_issue_report;
@@ -987,6 +998,8 @@ protected:
     void request_context_menu_dictionary_lookup(Function<void(Optional<DictionaryLookup> const&)> on_complete);
     NonnullRefPtr<Core::Promise<bool>> select_word_for_dictionary_lookup(Gfx::IntPoint widget_position);
     void reject_pending_selection_requests();
+
+    Web::AppSettings m_app_settings;
 
     String m_window_handle;
     NonnullOwnPtr<PageBackingStores> m_backing_stores { make<PageBackingStores>() };

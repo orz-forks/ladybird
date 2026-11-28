@@ -2740,6 +2740,11 @@ void WebContentPage::did_request_navigation_start(Web::HTML::CrossProcessId navi
         async_cancel_navigation_params_creation(navigable_id, navigation_id);
         return;
     }
+    // NB: A navigation without a start request evaluates a javascript: URL in the document it is in.
+    if (start_request.has_value() && target_navigable->refuses_top_level_navigation(url, start_request->user_involvement)) {
+        async_cancel_navigation_params_creation(navigable_id, navigation_id);
+        return;
+    }
     if (start_request.has_value())
         start_request->initiator_origin = initiator_origin.release_value();
 
@@ -2848,6 +2853,23 @@ void WebContentPage::did_finish_navigation_params_creation(Web::HTML::CrossProce
     NonnullRefPtr acquiring_loader = *ongoing_navigation->loader();
     acquiring_loader->refuse_made_up_local_file_urls(client(), *result);
     acquiring_loader->did_finish_navigation_params_creation(result.release_value());
+
+    // The view's embedder may keep its top-level navigations to some origins, which a redirect may have left. Where the
+    // redirects went on the way does not count, only where they ended. A refused navigation leaves the document that
+    // was there, rather than an error page in its place.
+    if (navigable->is_top_level_traversable()) {
+        auto response_document = acquiring_loader->response_document();
+        auto final_url = response_document.has_value() && !response_document->is_inline_content
+            ? response_document->response_url
+            : acquiring_loader->request().history_entry.url;
+        if (navigable->refuses_top_level_navigation(final_url, acquiring_loader->request().user_involvement)) {
+            auto refused_result = acquiring_loader->take_result();
+            NavigationLoader::discard(client(), refused_result);
+            navigable->did_cancel_navigation(navigation_id);
+            return;
+        }
+    }
+
     if (ongoing_navigation->history_entry->update_from_descriptor(Web::HTML::create_session_history_entry_descriptor(acquiring_loader->request().history_entry, 0)).is_error()) {
         auto rejected_result = acquiring_loader->take_result();
         NavigationLoader::discard(client(), rejected_result);

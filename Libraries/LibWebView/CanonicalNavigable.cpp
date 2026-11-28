@@ -291,6 +291,15 @@ void CanonicalNavigable::begin_navigation(Web::HTML::PreparedNavigationDescripto
         return;
     }
 
+    // AD-HOC: The view's embedder may keep its top-level navigations to some origins. A navigation another process asks
+    //         for, or that the UI process starts for a page, comes here without passing a page's request to start one.
+    //         It is refused before it becomes the ongoing navigation, which would end the one already under way.
+    if (refuses_top_level_navigation(url, user_involvement)) {
+        if (auto* webdriver_bidi = WebDriverBiDi::the())
+            webdriver_bidi->navigation_failed(*this, { .id = navigation_id, .status = WebDriverBiDi::NavigationStatusType::Canceled, .url = url });
+        return;
+    }
+
     // NB: Step 21 fires the navigate event at navigable's active window, which is gone with a lost document. It is not
     //     fired for a navigation from the browser's UI, nor for a sourceDocument in another agent, which is never same
     //     origin-domain with navigable's active document.
@@ -1880,6 +1889,17 @@ void CanonicalNavigable::did_cancel_navigation(Utf16String navigation_id)
     // A navigation being finalized that is canceled never activates its document, like an uncommitted one.
     if (auto view = top_level_traversable().view(); view.has_value())
         view->did_cancel_loading({}, navigation != nullptr);
+}
+
+bool CanonicalNavigable::refuses_top_level_navigation(URL::URL const& url, Web::HTML::UserNavigationInvolvement user_involvement)
+{
+    if (!is_top_level_traversable())
+        return false;
+    auto view = top_level_traversable().view();
+    if (!view.has_value() || view->allows_top_level_navigation(url))
+        return false;
+    view->did_refuse_top_level_navigation(url, user_involvement);
+    return true;
 }
 
 Optional<Utf16String> CanonicalNavigable::tracked_load_navigation_id() const
