@@ -1,0 +1,27 @@
+// Copyright (c) 2026-present, the Ladybird developers.
+
+// NB: The IPC compiler cannot check that each struct here lists every field of its C++ type. A field left out
+//     here does not cross IPC.
+
+#include <LibWebCommon/AppSettings.h>
+
+[ExistingCpp]
+struct Web::OriginPattern {
+    String scheme;
+    String host;
+    Optional<u16> port;
+    bool subdomains;
+}
+
+[ExistingCpp]
+struct Web::InitScript {
+    String source;
+    Vector<Web::OriginPattern> origins;
+}
+
+[ExistingCpp]
+struct Web::AppSettings {
+    Optional<Vector<Web::OriginPattern>> allowed_origins;
+    Vector<Web::InitScript> init_scripts;
+    Optional<Vector<Web::OriginPattern>> messaging_origins;
+}
