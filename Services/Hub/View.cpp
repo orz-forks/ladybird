@@ -94,8 +94,15 @@ private:
     View& m_view;
 };
 
+static NonnullRefPtr<WebView::BrowsingSession> session_for(View::InitialState const& initial_state)
+{
+    if (initial_state.container.has_value())
+        return WebView::Application::session_for_container(*initial_state.container);
+    return WebView::Application::session_for_new_view(initial_state.is_private);
+}
+
 View::View(InitialState initial_state)
-    : ViewImplementation(initial_state.is_private)
+    : ViewImplementation(session_for(initial_state))
     , m_system_theme(move(initial_state.system_theme))
     , m_screen_rects(move(initial_state.screen_rects))
     , m_websites_prefer_dark(initial_state.websites_prefer_dark)
@@ -125,6 +132,7 @@ View::InitialState View::initial_state_for_related_view() const
 {
     return {
         .is_private = is_private(),
+        .container = session().container(),
         .device_pixel_ratio = device_pixel_ratio(),
         .maximum_frames_per_second = maximum_frames_per_second(),
         .display_id = display_id(),
@@ -691,6 +699,7 @@ ViewState View::current_state() const
     state.can_undo = can_undo();
     state.can_redo = can_redo();
     state.permission_origin = permission_origin();
+    state.container = session().container();
     if (has_traversable()) {
         state.content_blocking_snapshot = content_blocking_snapshot();
         state.site_permission_rows = site_permission_rows();

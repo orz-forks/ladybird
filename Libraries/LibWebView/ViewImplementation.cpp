@@ -973,7 +973,7 @@ void ViewImplementation::open_navigation_in_new_window(Web::HTML::PreparedNaviga
         return;
     }
 
-    Application::the().open_navigation_in_new_window(move(navigation), is_private);
+    Application::the().open_navigation_in_new_window(move(navigation), is_private, this);
 }
 
 void ViewImplementation::open_url_in_new_window(URL::URL const& url, IsPrivate is_private)
@@ -983,7 +983,7 @@ void ViewImplementation::open_url_in_new_window(URL::URL const& url, IsPrivate i
         return;
     }
 
-    Application::the().open_url_in_new_window(url, is_private);
+    Application::the().open_url_in_new_window(url, is_private, this);
 }
 
 void ViewImplementation::load_html(StringView html)

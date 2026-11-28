@@ -626,8 +626,14 @@ Messages::HubServer::InitializeResponse ConnectionFromUI::initialize()
 
 Messages::HubServer::CreateViewResponse ConnectionFromUI::create_view(Hub::NewViewRequest request)
 {
+    if (request.container.has_value() && (!WebView::is_valid_container_id(*request.container) || request.is_private == WebView::IsPrivate::Yes)) {
+        did_misbehave("UI asked for a view of a container that cannot have one");
+        return { 0, {} };
+    }
+
     auto& view = Application::the().create_view({
         .is_private = request.is_private,
+        .container = move(request.container),
         .device_pixel_ratio = request.device_pixel_ratio,
         .maximum_frames_per_second = request.maximum_frames_per_second,
         .display_id = request.display_id,
@@ -818,6 +824,25 @@ void ConnectionFromUI::launch_devtools_client()
 void ConnectionFromUI::reset_private_browsing_session()
 {
     Application::the().reset_private_browsing_session();
+}
+
+// NB: A container's ID names a directory in the profile, so the UI checks it, and the Hub checks it again.
+void ConnectionFromUI::set_container_settings(String container, WebView::ContainerSettings settings)
+{
+    if (!WebView::is_valid_container_id(container)) {
+        did_misbehave("UI named a container with an ID that is not valid");
+        return;
+    }
+    Application::the().set_container_settings(container, move(settings));
+}
+
+void ConnectionFromUI::clear_container_data(String container)
+{
+    if (!WebView::is_valid_container_id(container)) {
+        did_misbehave("UI named a container with an ID that is not valid");
+        return;
+    }
+    Application::the().clear_container_data(container);
 }
 
 void ConnectionFromUI::notify_compositor_gpu_presentation_unavailable()

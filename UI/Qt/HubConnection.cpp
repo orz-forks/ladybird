@@ -273,7 +273,7 @@ void HubConnection::app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab
     Application::the().open_url_in_new_tab(url, activate_tab, source_view_id, is_private);
 }
 
-void HubConnection::app_open_url_in_new_window(URL::URL url, WebView::IsPrivate is_private)
+void HubConnection::app_open_url_in_new_window(URL::URL url, Optional<u64>, WebView::IsPrivate is_private)
 {
     Application::the().open_url_in_new_window(move(url), move(is_private));
 }
@@ -283,7 +283,7 @@ void HubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigation
     Application::the().open_navigation_in_new_tab(move(navigation), activate_tab, source_view_id, is_private);
 }
 
-void HubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)
+void HubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, Optional<u64>, WebView::IsPrivate is_private)
 {
     Application::the().open_navigation_in_new_window(move(navigation), move(is_private));
 }

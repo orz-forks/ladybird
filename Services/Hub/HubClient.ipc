@@ -239,6 +239,8 @@ struct Hub::ViewState {
     Gfx::Color page_background_color;
     Optional<URL::Origin> permission_origin;
     Vector<WebView::SitePermissionRow> site_permission_rows;
+    // The container whose site data the view's pages use, which stays the same for the view's life.
+    Optional<String> container;
 }
 
 // What the Hub tells the UI.
@@ -292,9 +294,9 @@ endpoint HubClient
     download_updated(Hub::DownloadState download) =|
     download_removed(u64 id, WebView::IsPrivate is_private) =|
     app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) =|
-    app_open_url_in_new_window(URL::URL url, WebView::IsPrivate is_private) =|
+    app_open_url_in_new_window(URL::URL url, Optional<u64> source_view_id, WebView::IsPrivate is_private) =|
     app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) =|
-    app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private) =|
+    app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, Optional<u64> source_view_id, WebView::IsPrivate is_private) =|
     app_set_clipboard_text(String text, WebView::Application::ClipboardType type) =|
     app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem item) =|
     app_update_tabs_display() =|

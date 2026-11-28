@@ -127,9 +127,9 @@ private:
     virtual void download_updated(Hub::DownloadState download) override;
     virtual void download_removed(u64 id, WebView::IsPrivate is_private) override;
     virtual void app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) override;
-    virtual void app_open_url_in_new_window(URL::URL url, WebView::IsPrivate is_private) override;
+    virtual void app_open_url_in_new_window(URL::URL url, Optional<u64> source_view_id, WebView::IsPrivate is_private) override;
     virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) override;
-    virtual void app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private) override;
+    virtual void app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, Optional<u64> source_view_id, WebView::IsPrivate is_private) override;
     virtual void app_set_clipboard_text(String text, WebView::Application::ClipboardType type) override;
     virtual void app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem item) override;
     virtual void app_update_tabs_display() override;

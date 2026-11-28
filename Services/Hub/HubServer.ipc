@@ -23,6 +23,7 @@
 #include <LibWebCommon/Page/SpellingError.h>
 #include <LibWebCommon/Page/WritingSuggestion.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
+#include <LibWebView/ContainerSettings.h>
 #include <LibWebView/DefaultBrowser.h>
 #include <LibWebView/HistoryVisitTransition.h>
 #include <LibWebView/MicrophoneAuthorizer.h>
@@ -111,9 +112,19 @@ struct WebView::ProcessSnapshot {
     Vector<WebView::ProcessFrameSnapshot> frames;
 }
 
+[ExistingCpp]
+struct WebView::ContainerSettings {
+    bool is_temporary;
+    Optional<HTTP::ProxyConfiguration> proxy;
+    Optional<Vector<String>> preferred_languages;
+    Optional<String> time_zone;
+}
+
 // What it takes to make a view, which the UI asks for when the user opens a tab.
 struct Hub::NewViewRequest {
     WebView::IsPrivate is_private;
+    // A view of a container has the container's site data, which a private view cannot.
+    Optional<String> container;
     double device_pixel_ratio;
     double maximum_frames_per_second;
     Optional<u64> display_id;
@@ -155,6 +166,8 @@ endpoint HubServer
     crash_compositor_process() =|
     launch_devtools_client() =|
     reset_private_browsing_session() =|
+    set_container_settings(String container, WebView::ContainerSettings settings) =|
+    clear_container_data(String container) =|
     notify_compositor_gpu_presentation_unavailable() =|
     ui_info_changed(Hub::UIInfo info) =|
 

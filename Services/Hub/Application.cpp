@@ -190,10 +190,12 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
     ui->async_app_open_urls_in_new_tabs(move(urls_to_open));
 }
 
-void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private)
+// NB: The UI hears which view the window is opened from, so that a window that a container's page opens stays in that
+//     container.
+void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private, WebView::ViewImplementation const* source_view)
 {
     if (auto* ui = ConnectionFromUI::the())
-        ui->async_app_open_url_in_new_window(url, is_private);
+        ui->async_app_open_url_in_new_window(url, source_view ? Optional<u64> { source_view->view_id() } : Optional<u64> {}, is_private);
 }
 
 void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) const
@@ -206,10 +208,10 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
     }
 }
 
-void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)
+void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private, WebView::ViewImplementation const* source_view)
 {
     if (auto* ui = ConnectionFromUI::the())
-        ui->async_app_open_navigation_in_new_window(move(navigation), is_private);
+        ui->async_app_open_navigation_in_new_window(move(navigation), source_view ? Optional<u64> { source_view->view_id() } : Optional<u64> {}, is_private);
 }
 
 NonnullRefPtr<Core::Promise<ByteString>> Application::ask_user_for_download_path(ByteString const& file) const

@@ -18,6 +18,8 @@ public:
 
     struct InitialState {
         WebView::IsPrivate is_private { WebView::IsPrivate::No };
+        // A view of a container is never private.
+        Optional<String> container;
         double device_pixel_ratio { 1.0 };
         double maximum_frames_per_second { 60.0 };
         Optional<u64> display_id;
