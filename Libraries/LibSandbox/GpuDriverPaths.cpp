@@ -4,23 +4,239 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/CharacterTypes.h>
+#include <AK/Endian.h>
+#include <AK/HashTable.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
 #include <AK/String.h>
+#include <AK/StringBuilder.h>
 #include <LibCore/Directory.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
+#include <LibCore/MappedFile.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibSandbox/Sandbox.h>
+#include <link.h>
+#include <string.h>
 
 namespace Sandbox {
 
+struct DynamicSection {
+    Vector<ByteString> needed;
+    Optional<ByteString> runpath;
+    Optional<ByteString> rpath;
+};
+
+template<typename T>
+static Optional<T> read_at(ReadonlyBytes bytes, u64 offset)
+{
+    if (offset > bytes.size() || bytes.size() - offset < sizeof(T))
+        return {};
+    // NB: The file may place a structure at an offset that is not aligned for it.
+    T value;
+    memcpy(&value, bytes.offset_pointer(offset), sizeof(T));
+    return value;
+}
+
+// Reads what the dynamic loader would read to find the libraries that an ELF object needs. An object that this process
+// could not load cannot pull in anything, so a file that is not one, or that is malformed, reads as needing nothing.
+static ErrorOr<DynamicSection> read_dynamic_section(ReadonlyBytes file)
+{
+    static constexpr u8 native_class = sizeof(ElfW(Addr)) == 8 ? ELFCLASS64 : ELFCLASS32;
+    static constexpr u8 native_data = AK::HostIsLittleEndian ? ELFDATA2LSB : ELFDATA2MSB;
+
+    auto header = read_at<ElfW(Ehdr)>(file, 0);
+    if (!header.has_value() || memcmp(header->e_ident, ELFMAG, SELFMAG) != 0)
+        return DynamicSection {};
+    if (header->e_ident[EI_CLASS] != native_class || header->e_ident[EI_DATA] != native_data)
+        return DynamicSection {};
+    if (header->e_phentsize != sizeof(ElfW(Phdr)) || header->e_phoff > file.size())
+        return DynamicSection {};
+
+    Optional<ElfW(Phdr)> dynamic_segment;
+    Vector<ElfW(Phdr)> load_segments;
+    for (size_t i = 0; i < header->e_phnum; ++i) {
+        auto segment = read_at<ElfW(Phdr)>(file, header->e_phoff + i * sizeof(ElfW(Phdr)));
+        if (!segment.has_value())
+            return DynamicSection {};
+        if (segment->p_type == PT_DYNAMIC && !dynamic_segment.has_value())
+            dynamic_segment = segment;
+        else if (segment->p_type == PT_LOAD)
+            TRY(load_segments.try_append(*segment));
+    }
+    if (!dynamic_segment.has_value() || dynamic_segment->p_offset > file.size() || dynamic_segment->p_filesz > file.size() - dynamic_segment->p_offset)
+        return DynamicSection {};
+    auto dynamic_entries = file.slice(dynamic_segment->p_offset, dynamic_segment->p_filesz);
+
+    Vector<u64> needed_offsets;
+    Optional<u64> runpath_offset;
+    Optional<u64> rpath_offset;
+    Optional<u64> string_table_address;
+    Optional<u64> string_table_size;
+    for (size_t offset = 0;; offset += sizeof(ElfW(Dyn))) {
+        auto entry = read_at<ElfW(Dyn)>(dynamic_entries, offset);
+        if (!entry.has_value())
+            return DynamicSection {};
+        if (entry->d_tag == DT_NULL)
+            break;
+        switch (entry->d_tag) {
+        case DT_NEEDED:
+            TRY(needed_offsets.try_append(entry->d_un.d_val));
+            break;
+        case DT_RUNPATH:
+            runpath_offset = entry->d_un.d_val;
+            break;
+        case DT_RPATH:
+            rpath_offset = entry->d_un.d_val;
+            break;
+        case DT_STRTAB:
+            string_table_address = entry->d_un.d_ptr;
+            break;
+        case DT_STRSZ:
+            string_table_size = entry->d_un.d_val;
+            break;
+        default:
+            break;
+        }
+    }
+    if (!string_table_address.has_value() || !string_table_size.has_value())
+        return DynamicSection {};
+
+    // DT_STRTAB is an address in memory, which the segment that loads it maps back to the file.
+    Optional<ReadonlyBytes> string_table;
+    for (auto const& segment : load_segments) {
+        if (*string_table_address < segment.p_vaddr || *string_table_address - segment.p_vaddr >= segment.p_filesz)
+            continue;
+        auto offset_in_segment = *string_table_address - segment.p_vaddr;
+        if (segment.p_offset > file.size() || offset_in_segment > file.size() - segment.p_offset)
+            return DynamicSection {};
+        auto offset = segment.p_offset + offset_in_segment;
+        if (*string_table_size > file.size() - offset)
+            return DynamicSection {};
+        string_table = file.slice(offset, *string_table_size);
+        break;
+    }
+    if (!string_table.has_value())
+        return DynamicSection {};
+
+    auto string_at = [&](u64 offset) -> Optional<ByteString> {
+        if (offset >= string_table->size())
+            return {};
+        auto rest = string_table->slice(offset);
+        auto const* end = static_cast<u8 const*>(memchr(rest.data(), '\0', rest.size()));
+        if (!end)
+            return {};
+        return ByteString { StringView { rest.slice(0, end - rest.data()) } };
+    };
+
+    DynamicSection section;
+    for (auto offset : needed_offsets) {
+        auto name = string_at(offset);
+        if (!name.has_value())
+            return DynamicSection {};
+        TRY(section.needed.try_append(name.release_value()));
+    }
+    if (runpath_offset.has_value()) {
+        section.runpath = string_at(*runpath_offset);
+        if (!section.runpath.has_value())
+            return DynamicSection {};
+    }
+    if (rpath_offset.has_value()) {
+        section.rpath = string_at(*rpath_offset);
+        if (!section.rpath.has_value())
+            return DynamicSection {};
+    }
+    return section;
+}
+
+// The dynamic loader replaces $ORIGIN with the directory of the object that it reads the entry from. It also knows
+// variables such as $LIB and $PLATFORM, whose values we cannot tell, so we leave out the entries that use any other.
+static Optional<ByteString> substitute_origin(StringView entry, StringView origin)
+{
+    StringBuilder builder;
+    while (true) {
+        auto dollar = entry.find('$');
+        if (!dollar.has_value()) {
+            builder.append(entry);
+            return builder.to_byte_string();
+        }
+        builder.append(entry.substring_view(0, *dollar));
+        auto rest = entry.substring_view(*dollar + 1);
+        if (rest.starts_with("{ORIGIN}"sv)) {
+            entry = rest.substring_view(8);
+        } else if (rest.starts_with("ORIGIN"sv) && (rest.length() == 6 || !(is_ascii_alphanumeric(rest[6]) || rest[6] == '_'))) {
+            entry = rest.substring_view(6);
+        } else {
+            return {};
+        }
+        builder.append(origin);
+    }
+}
+
+// A library built by Nix, for example, finds each library that it needs in a directory of its own, which its DT_RUNPATH
+// names. The dynamic loader looks for an object's DT_NEEDED entries in the directories of that object's own DT_RUNPATH,
+// or of its DT_RPATH if it has no DT_RUNPATH, and then in the system's, which are allowed already. A driver is loaded
+// after Landlock is in place, so we allow what the dynamic loader will look at, from the library down. What we cannot
+// read we leave out instead of failing, as the library may load without it.
+static ErrorOr<void> add_library_dependency_paths(Vector<PathRule>& paths, ByteString const& library_path, HashTable<ByteString>& visited)
+{
+    if (visited.contains(library_path))
+        return {};
+    TRY(visited.try_set(library_path));
+
+    auto metadata = Core::System::stat(library_path);
+    if (metadata.is_error() || !S_ISREG(metadata.value().st_mode))
+        return {};
+    auto file = Core::MappedFile::map(library_path);
+    if (file.is_error())
+        return {};
+    auto section = TRY(read_dynamic_section(file.value()->bytes()));
+
+    auto const& search_path = section.runpath.has_value() ? section.runpath : section.rpath;
+    if (!search_path.has_value())
+        return {};
+
+    // NB: Like the dynamic loader, we take $ORIGIN from the path that the library was found at, without following
+    //     symbolic links.
+    auto origin = LexicalPath::dirname(library_path);
+    Vector<ByteString> directories;
+    for (auto entry : search_path->split_view(':')) {
+        auto directory = substitute_origin(entry, origin);
+        if (!directory.has_value() || !directory->starts_with('/'))
+            continue;
+        auto canonical_directory = LexicalPath::canonicalized_path(directory.release_value());
+        // NB: add_path_if_exists() fails on a path that we cannot stat for any reason but its absence.
+        if (Core::System::stat(canonical_directory).is_error())
+            continue;
+        TRY(add_path_if_exists(paths, canonical_directory, PathRule::Access::ReadOnly));
+        TRY(directories.try_append(move(canonical_directory)));
+    }
+
+    for (auto const& name : section.needed) {
+        if (name.contains('/'))
+            continue;
+        for (auto const& directory : directories) {
+            auto dependency_path = LexicalPath::join(directory, name).string();
+            auto dependency_metadata = Core::System::stat(dependency_path);
+            if (dependency_metadata.is_error() || !S_ISREG(dependency_metadata.value().st_mode))
+                continue;
+            // The name is often a symbolic link, which may point into another directory, and Landlock checks the file
+            // that it points to.
+            TRY(add_path_if_exists(paths, dependency_path, PathRule::Access::ReadOnly));
+            TRY(add_library_dependency_paths(paths, dependency_path, visited));
+            break;
+        }
+    }
+    return {};
+}
+
 // A driver or layer manifest names the library that the loader opens. A bare name is found by the dynamic loader in
 // the library directories, which are already allowed. A path, which may be relative to the manifest, can be anywhere.
-static ErrorOr<void> add_manifest_library_paths(Vector<PathRule>& paths, StringView manifest_path)
+static ErrorOr<void> add_manifest_library_paths(Vector<PathRule>& paths, StringView manifest_path, HashTable<ByteString>& visited)
 {
     auto file = Core::File::open(manifest_path, Core::File::OpenMode::Read);
     if (file.is_error())
@@ -35,7 +251,8 @@ static ErrorOr<void> add_manifest_library_paths(Vector<PathRule>& paths, StringV
         if (!library_path.has_value() || !library_path->contains('/'))
             return {};
         auto path = LexicalPath::absolute_path(LexicalPath::dirname(manifest_path), *library_path);
-        return add_path_if_exists(paths, path, PathRule::Access::ReadOnly);
+        TRY(add_path_if_exists(paths, path, PathRule::Access::ReadOnly));
+        return add_library_dependency_paths(paths, path, visited);
     };
 
     auto const& object = manifest.value().as_object();
@@ -53,19 +270,19 @@ static ErrorOr<void> add_manifest_library_paths(Vector<PathRule>& paths, StringV
 }
 
 // Allows a manifest, or every manifest in a directory, along with the libraries that they point to.
-static ErrorOr<void> add_manifest_paths(Vector<PathRule>& paths, StringView manifest_file_or_directory)
+static ErrorOr<void> add_manifest_paths(Vector<PathRule>& paths, StringView manifest_file_or_directory, HashTable<ByteString>& visited)
 {
     auto metadata = Core::System::stat(manifest_file_or_directory);
     if (metadata.is_error())
         return {};
     TRY(add_path_if_exists(paths, manifest_file_or_directory, PathRule::Access::ReadOnly));
     if (!S_ISDIR(metadata.value().st_mode))
-        return add_manifest_library_paths(paths, manifest_file_or_directory);
+        return add_manifest_library_paths(paths, manifest_file_or_directory, visited);
 
     auto flags = static_cast<Core::DirIterator::Flags>(Core::DirIterator::SkipDots | Core::DirIterator::NoStat);
     return Core::Directory::for_each_entry(manifest_file_or_directory, flags, [&](Core::DirectoryEntry const& entry, Core::Directory const&) -> ErrorOr<IterationDecision> {
         if (entry.name.ends_with(".json"sv))
-            TRY(add_manifest_library_paths(paths, LexicalPath::join(manifest_file_or_directory, entry.name).string()));
+            TRY(add_manifest_library_paths(paths, LexicalPath::join(manifest_file_or_directory, entry.name).string(), visited));
         return IterationDecision::Continue;
     });
 }
@@ -73,7 +290,7 @@ static ErrorOr<void> add_manifest_paths(Vector<PathRule>& paths, StringView mani
 // The Vulkan loader and glvnd find their drivers and layers through manifests, which they read while the GPU backend
 // starts, after Landlock is in place. So we allow the directories that they search by default, and whatever the
 // environment points them at instead.
-static ErrorOr<void> add_loader_manifest_paths(Vector<PathRule>& paths)
+static ErrorOr<void> add_loader_manifest_paths(Vector<PathRule>& paths, HashTable<ByteString>& visited)
 {
     auto home = Core::Environment::get("HOME"sv).value_or(""sv);
     auto environment_or = [](StringView name, ByteString fallback) {
@@ -98,10 +315,10 @@ static ErrorOr<void> add_loader_manifest_paths(Vector<PathRule>& paths)
         if (root.is_empty() || !root.starts_with('/'))
             continue;
         for (auto subdirectory : { "icd.d"sv, "implicit_layer.d"sv, "explicit_layer.d"sv })
-            TRY(add_manifest_paths(paths, ByteString::formatted("{}/vulkan/{}", root, subdirectory)));
+            TRY(add_manifest_paths(paths, ByteString::formatted("{}/vulkan/{}", root, subdirectory), visited));
     }
     for (auto directory : { "/etc/glvnd/egl_vendor.d"sv, "/usr/share/glvnd/egl_vendor.d"sv })
-        TRY(add_manifest_paths(paths, directory));
+        TRY(add_manifest_paths(paths, directory, visited));
 
     static constexpr Array manifest_variables {
         "VK_DRIVER_FILES"sv,
@@ -119,7 +336,7 @@ static ErrorOr<void> add_loader_manifest_paths(Vector<PathRule>& paths)
         if (!value.has_value())
             continue;
         for (auto entry : value->split_view(':'))
-            TRY(add_manifest_paths(paths, entry));
+            TRY(add_manifest_paths(paths, entry, visited));
     }
     return {};
 }
@@ -197,7 +414,8 @@ ErrorOr<void> add_gpu_driver_paths(Vector<PathRule>& paths)
     TRY(add_path_if_exists(paths, "/etc/ld.so.cache"sv, PathRule::Access::ReadOnly));
     TRY(add_path_if_exists(paths, "/etc/egl"sv, PathRule::Access::ReadOnly));
     TRY(add_path_if_exists(paths, "/usr/share/egl"sv, PathRule::Access::ReadOnly));
-    TRY(add_loader_manifest_paths(paths));
+    HashTable<ByteString> visited;
+    TRY(add_loader_manifest_paths(paths, visited));
 
     // NB: GPU drivers read these while they set up and while they run. They used to do the setup before Landlock was in
     //     place, and in threads that it never confined.

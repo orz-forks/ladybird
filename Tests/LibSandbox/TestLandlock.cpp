@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/ByteBuffer.h>
+#include <AK/Endian.h>
+#include <AK/LexicalPath.h>
 #include <LibCore/Directory.h>
 #include <LibCore/File.h>
 #include <LibSandbox/Sandbox.h>
@@ -11,6 +14,8 @@
 #include <LibTest/TestCase.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
+#include <link.h>
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/landlock.h>
@@ -18,8 +23,10 @@
 #include <pthread.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -325,4 +332,248 @@ TEST_CASE(gpu_driver_paths_leave_out_shader_caches_that_cannot_be_used)
     (void)rmdir(mesa_cache.characters());
     (void)rmdir(nvidia_cache.characters());
     (void)rmdir(directory.characters());
+}
+
+namespace {
+
+// A directory that is removed, with everything in it, at the end of the scope.
+class TemporaryDirectory {
+public:
+    TemporaryDirectory()
+    {
+        char path_template[] = "/tmp/lb-gpu-driver-XXXXXX";
+        VERIFY(mkdtemp(path_template));
+        m_root = path_template;
+    }
+
+    ~TemporaryDirectory()
+    {
+        auto remove_entry = [](char const* path, struct stat const*, int, FTW*) { return remove(path); };
+        (void)nftw(m_root.characters(), remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+    }
+
+    ByteString const& root() const { return m_root; }
+    ByteString path(StringView relative_path) const { return LexicalPath::join(m_root, relative_path).string(); }
+
+    void make_directories(std::initializer_list<StringView> relative_paths) const
+    {
+        for (auto relative_path : relative_paths)
+            VERIFY(mkdir(path(relative_path).characters(), 0700) == 0);
+    }
+
+private:
+    ByteString m_root;
+};
+
+// Sets an environment variable until the end of the scope, then puts back what it was.
+class ScopedEnvironmentVariable {
+public:
+    ScopedEnvironmentVariable(char const* name, ByteString const& value)
+        : m_name(name)
+    {
+        if (auto const* old_value = getenv(name))
+            m_old_value = ByteString { old_value };
+        VERIFY(setenv(name, value.characters(), 1) == 0);
+    }
+
+    ~ScopedEnvironmentVariable()
+    {
+        if (m_old_value.has_value())
+            VERIFY(setenv(m_name, m_old_value->characters(), 1) == 0);
+        else
+            VERIFY(unsetenv(m_name) == 0);
+    }
+
+private:
+    char const* m_name;
+    Optional<ByteString> m_old_value;
+};
+
+struct ElfLibrary {
+    Vector<ByteString> needed;
+    Optional<ByteString> runpath {};
+    Optional<ByteString> rpath {};
+};
+
+}
+
+// Writes the smallest shared library that the dynamic loader can find the dependencies of: one PT_LOAD that covers the
+// whole file, at an address other than its offset, and a PT_DYNAMIC with the entries that name them.
+static void write_elf_library(ByteString const& path, ElfLibrary const& library)
+{
+    static constexpr u64 load_address = 0x10000;
+
+    ByteBuffer strings;
+    strings.append('\0');
+    auto add_string = [&](StringView string) -> u64 {
+        auto offset = strings.size();
+        strings.append(string.bytes());
+        strings.append('\0');
+        return offset;
+    };
+
+    Vector<ElfW(Dyn)> dynamic_entries;
+    auto add_entry = [&](auto tag, u64 value) {
+        ElfW(Dyn) entry {};
+        entry.d_tag = tag;
+        entry.d_un.d_val = value;
+        dynamic_entries.append(entry);
+    };
+    for (auto const& name : library.needed)
+        add_entry(DT_NEEDED, add_string(name));
+    if (library.runpath.has_value())
+        add_entry(DT_RUNPATH, add_string(*library.runpath));
+    if (library.rpath.has_value())
+        add_entry(DT_RPATH, add_string(*library.rpath));
+
+    auto program_headers_offset = sizeof(ElfW(Ehdr));
+    auto dynamic_offset = program_headers_offset + 2 * sizeof(ElfW(Phdr));
+    auto dynamic_size = (dynamic_entries.size() + 3) * sizeof(ElfW(Dyn));
+    auto strings_offset = dynamic_offset + dynamic_size;
+    auto file_size = strings_offset + strings.size();
+    add_entry(DT_STRTAB, load_address + strings_offset);
+    add_entry(DT_STRSZ, strings.size());
+    add_entry(DT_NULL, 0);
+
+    ElfW(Ehdr) header {};
+    memcpy(header.e_ident, ELFMAG, SELFMAG);
+    header.e_ident[EI_CLASS] = sizeof(ElfW(Addr)) == 8 ? ELFCLASS64 : ELFCLASS32;
+    header.e_ident[EI_DATA] = AK::HostIsLittleEndian ? ELFDATA2LSB : ELFDATA2MSB;
+    header.e_ident[EI_VERSION] = EV_CURRENT;
+    header.e_type = ET_DYN;
+    header.e_version = EV_CURRENT;
+    header.e_phoff = program_headers_offset;
+    header.e_ehsize = sizeof(ElfW(Ehdr));
+    header.e_phentsize = sizeof(ElfW(Phdr));
+    header.e_phnum = 2;
+
+    ElfW(Phdr) load_segment {};
+    load_segment.p_type = PT_LOAD;
+    load_segment.p_flags = PF_R;
+    load_segment.p_vaddr = load_address;
+    load_segment.p_paddr = load_address;
+    load_segment.p_filesz = file_size;
+    load_segment.p_memsz = file_size;
+    load_segment.p_align = 0x1000;
+
+    ElfW(Phdr) dynamic_segment {};
+    dynamic_segment.p_type = PT_DYNAMIC;
+    dynamic_segment.p_flags = PF_R;
+    dynamic_segment.p_offset = dynamic_offset;
+    dynamic_segment.p_vaddr = load_address + dynamic_offset;
+    dynamic_segment.p_paddr = load_address + dynamic_offset;
+    dynamic_segment.p_filesz = dynamic_size;
+    dynamic_segment.p_memsz = dynamic_size;
+    dynamic_segment.p_align = alignof(ElfW(Dyn));
+
+    ByteBuffer contents;
+    contents.append(&header, sizeof(header));
+    contents.append(&load_segment, sizeof(load_segment));
+    contents.append(&dynamic_segment, sizeof(dynamic_segment));
+    contents.append(dynamic_entries.data(), dynamic_size);
+    contents.append(strings.bytes());
+    VERIFY(contents.size() == file_size);
+
+    auto file = MUST(Core::File::open(path, Core::File::OpenMode::Write));
+    MUST(file->write_until_depleted(contents));
+}
+
+static void write_driver_manifest(ByteString const& path, StringView library_path)
+{
+    auto file = MUST(Core::File::open(path, Core::File::OpenMode::Write));
+    MUST(file->write_until_depleted(ByteString::formatted(R"({{"file_format_version": "1.0.0", "ICD": {{"library_path": "{}", "api_version": "1.3.0"}}}})", library_path)));
+}
+
+// The rules for the drivers that the manifests in a file or directory name, with the shader caches kept out of the
+// user's cache directory.
+static Vector<Sandbox::PathRule> gpu_driver_rules_for(TemporaryDirectory const& directory, ByteString const& manifests)
+{
+    ScopedEnvironmentVariable driver_files { "VK_ADD_DRIVER_FILES", manifests };
+    ScopedEnvironmentVariable mesa_shader_cache { "MESA_SHADER_CACHE_DIR", directory.path("mesa-shader-cache"sv) };
+    ScopedEnvironmentVariable nvidia_shader_cache { "__GL_SHADER_DISK_CACHE_PATH", directory.path("nvidia-shader-cache"sv) };
+    Vector<Sandbox::PathRule> rules;
+    EXPECT(!Sandbox::add_gpu_driver_paths(rules).is_error());
+    return rules;
+}
+
+static bool allows_reading(Vector<Sandbox::PathRule> const& rules, StringView path)
+{
+    return any_of(rules, [&](auto const& rule) { return rule.path == path && rule.access == Sandbox::PathRule::Access::ReadOnly; });
+}
+
+TEST_CASE(gpu_driver_paths_allow_what_a_driver_loads_through_its_runpath)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "driver"sv, "dependencies"sv, "shadowed"sv, "store"sv, "store/lib"sv, "deeper"sv, "deepest"sv, "unreached"sv });
+
+    // The dependency is a symbolic link, as the name of a versioned library usually is. The dynamic loader takes $ORIGIN
+    // from the directory of the link, not from that of its target.
+    write_elf_library(directory.path("driver/libvulkan_test.so"sv), { .needed = { "libdependency.so.1", "libc.so.6" }, .runpath = "$ORIGIN/../dependencies:${ORIGIN}/../shadowed" });
+    write_elf_library(directory.path("store/lib/libdependency.so.1.0"sv), { .needed = { "libdeeper.so" }, .runpath = "$ORIGIN/../deeper" });
+    VERIFY(symlink("../store/lib/libdependency.so.1.0", directory.path("dependencies/libdependency.so.1"sv).characters()) == 0);
+    write_elf_library(directory.path("shadowed/libdependency.so.1"sv), { .needed = {}, .runpath = directory.path("unreached"sv) });
+    write_elf_library(directory.path("deeper/libdeeper.so"sv), { .needed = {}, .runpath = directory.path("deepest"sv) });
+    write_driver_manifest(directory.path("driver.json"sv), "driver/libvulkan_test.so"sv);
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("driver.json"sv));
+    EXPECT(allows_reading(rules, directory.path("driver/libvulkan_test.so"sv)));
+    EXPECT(allows_reading(rules, directory.path("dependencies"sv)));
+    EXPECT(allows_reading(rules, directory.path("shadowed"sv)));
+    EXPECT(allows_reading(rules, directory.path("dependencies/libdependency.so.1"sv)));
+    EXPECT(allows_reading(rules, directory.path("deeper"sv)));
+    EXPECT(allows_reading(rules, directory.path("deeper/libdeeper.so"sv)));
+    EXPECT(allows_reading(rules, directory.path("deepest"sv)));
+
+    // The dynamic loader takes the first copy that it finds, so it never looks for what the other one needs.
+    EXPECT(!allows_reading(rules, directory.path("shadowed/libdependency.so.1"sv)));
+    EXPECT(!allows_reading(rules, directory.path("unreached"sv)));
+}
+
+TEST_CASE(gpu_driver_paths_follow_the_rpath_of_a_driver_only_without_a_runpath)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "manifests"sv, "rpath"sv, "runpath"sv, "ignored-rpath"sv });
+
+    write_elf_library(directory.path("libvulkan_rpath.so"sv), { .needed = {}, .rpath = directory.path("rpath"sv) });
+    write_elf_library(directory.path("libvulkan_both.so"sv), { .needed = {}, .runpath = directory.path("runpath"sv), .rpath = directory.path("ignored-rpath"sv) });
+    write_driver_manifest(directory.path("manifests/rpath.json"sv), directory.path("libvulkan_rpath.so"sv));
+    write_driver_manifest(directory.path("manifests/both.json"sv), directory.path("libvulkan_both.so"sv));
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("manifests"sv));
+    EXPECT(allows_reading(rules, directory.path("rpath"sv)));
+    EXPECT(allows_reading(rules, directory.path("runpath"sv)));
+    EXPECT(!allows_reading(rules, directory.path("ignored-rpath"sv)));
+}
+
+TEST_CASE(gpu_driver_paths_allow_nothing_more_for_a_driver_without_a_runpath)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "dependencies"sv });
+
+    // The dynamic loader would look for the dependency in the system's directories only.
+    write_elf_library(directory.path("libvulkan_test.so"sv), { .needed = { "libdependency.so" } });
+    write_elf_library(directory.path("dependencies/libdependency.so"sv), { .needed = {}, .runpath = directory.root() });
+    write_driver_manifest(directory.path("driver.json"sv), "./libvulkan_test.so"sv);
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("driver.json"sv));
+    for (auto const& rule : rules) {
+        if (!LexicalPath { rule.path }.is_child_of(LexicalPath { directory.root() }) || rule.access == Sandbox::PathRule::Access::ReadWrite)
+            continue;
+        EXPECT(rule.path == directory.path("driver.json"sv) || rule.path == directory.path("libvulkan_test.so"sv));
+    }
+}
+
+TEST_CASE(gpu_driver_paths_survive_libraries_that_need_each_other)
+{
+    TemporaryDirectory directory;
+
+    write_elf_library(directory.path("libvulkan_test.so"sv), { .needed = { "liba.so" }, .runpath = "$ORIGIN" });
+    write_elf_library(directory.path("liba.so"sv), { .needed = { "libb.so" }, .runpath = "$ORIGIN" });
+    write_elf_library(directory.path("libb.so"sv), { .needed = { "liba.so", "libvulkan_test.so" }, .runpath = "$ORIGIN" });
+    write_driver_manifest(directory.path("driver.json"sv), "./libvulkan_test.so"sv);
+
+    auto rules = gpu_driver_rules_for(directory, directory.path("driver.json"sv));
+    EXPECT(allows_reading(rules, directory.root()));
+    EXPECT(allows_reading(rules, directory.path("liba.so"sv)));
+    EXPECT(allows_reading(rules, directory.path("libb.so"sv)));
 }
