@@ -64,6 +64,8 @@ public:
     Optional<Proxy> const& https_proxy() const { return m_https_proxy; }
     Vector<ByteString> const& no_proxy() const { return m_no_proxy; }
 
+    bool operator==(ProxyConfiguration const&) const = default;
+
 private:
     bool is_excluded(StringView host) const;
 

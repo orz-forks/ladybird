@@ -441,12 +441,15 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
         arguments.append(ByteString::number(maybe_https_echo_server_port.value()));
     }
 
-    if (web_content_options.default_time_zone.has_value()) {
+    // NB: The renderers of a container with a time zone of its own have other arguments than the zygote, so they start
+    //     from their executable. A copy of the zygote would only hear of the time zone in its sandbox, where the C
+    //     library cannot read the rules of the zone any longer.
+    if (auto time_zone = session.time_zone(); time_zone.has_value()) {
         arguments.append("--default-time-zone");
-        arguments.append(web_content_options.default_time_zone.value());
+        arguments.append(*time_zone);
     }
 
-    if (web_content_options.proxy_autoconfig_url.has_value())
+    if (web_content_options.proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())
         arguments.append(ByteString::formatted("--proxy-autoconfig-url={}", *web_content_options.proxy_autoconfig_url));
 
     auto client = TRY(launch_server_process<WebView::WebContentClient>("ladybird-render"sv, move(arguments), RendererSandbox::sandbox_policy(s_ladybird_resource_root), session.is_private(), session, initial_page_id, root_navigable_id));
@@ -481,10 +484,11 @@ ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::Channe
         (void)Application::process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
 
     Vector<ByteString> arguments;
-    // None of WebRTC's traffic could go through a proxy, so with one configured the helper gets no network access at
-    // all rather than reveal the user's address.
+    // None of WebRTC's traffic could go through a proxy, so with one configured for the renderer's session the helper
+    // gets no network access at all rather than reveal the user's address.
+    auto const& session = client.session();
     auto network_access = WebRTCClient::NetworkAccess::Allowed;
-    if (!Application::request_server_options().proxy_configuration.is_empty() || Application::web_content_options().proxy_autoconfig_url.has_value()) {
+    if (!session.proxy_configuration().is_empty() || (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())) {
         arguments.append("--disable-network"sv);
         network_access = WebRTCClient::NetworkAccess::Denied;
     }
@@ -756,7 +760,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     auto response = send_sync_to_helper<Messages::RequestServerControl::SetWebRequestInterception>(*client, observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns, observed_events.observed_url_patterns);
     if (!response)
         return Error::from_string_literal("The RequestServer ended as it was launched");
-    client->async_set_proxy_configuration(request_server_options.proxy_configuration);
+    client->async_set_proxy_configuration(session.proxy_configuration());
     if (!Application::settings().dns_settings().has<SystemDNS>())
         apply_dns_settings(*client);
 

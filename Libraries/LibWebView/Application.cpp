@@ -2305,11 +2305,50 @@ void Application::for_each_container_session(Function<void(BrowsingSession&)> co
 void Application::set_container_settings(String const& container, ContainerSettings settings)
 {
     VERIFY(is_valid_container_id(container));
-    if (auto it = m_container_sessions.find(container); it != m_container_sessions.end()) {
-        if (auto session = it->value.strong_ref())
-            session->set_container_settings({}, settings);
+    // NB: Pages and requests have at least one language.
+    if (settings.preferred_languages.has_value() && settings.preferred_languages->is_empty())
+        settings.preferred_languages.clear();
+    m_container_settings.set(container, settings);
+
+    RefPtr<BrowsingSession> session;
+    if (auto it = m_container_sessions.find(container); it != m_container_sessions.end())
+        session = it->value.strong_ref();
+    if (!session)
+        return;
+
+    // A live session takes the new settings at once, so that the container's open tabs show them as soon as they
+    // load again.
+    auto old_settings = session->container_settings();
+    session->set_container_settings({}, move(settings));
+    auto const& new_settings = session->container_settings();
+
+    if (old_settings.proxy != new_settings.proxy) {
+        m_request_server_manager->for_each_instance([&](RequestServerInstance& instance) {
+            if (instance.session() == session.ptr())
+                instance.control_client().async_set_proxy_configuration(session->proxy_configuration());
+            return IterationDecision::Continue;
+        });
     }
-    m_container_settings.set(container, move(settings));
+
+    if (old_settings.preferred_languages != new_settings.preferred_languages) {
+        ViewImplementation::for_each_view([&](ViewImplementation& view) {
+            if (&view.session() == session.ptr())
+                view.session_languages_changed();
+            return IterationDecision::Continue;
+        });
+        WorkerAgentManager::the().update_preferred_languages();
+    }
+
+    if (old_settings.time_zone != new_settings.time_zone) {
+        Optional<String> time_zone;
+        if (auto zone = session->time_zone(); zone.has_value())
+            time_zone = MUST(String::from_utf8(*zone));
+        WebContentClient::for_each_client([&](WebContentClient& client) {
+            if (&client.session() == session.ptr())
+                client.async_set_time_zone(time_zone);
+            return IterationDecision::Continue;
+        });
+    }
 }
 
 void Application::clear_container_data(String const& container)
@@ -4838,7 +4877,7 @@ void Application::update_permission_defaults()
 
 void Application::languages_changed(Badge<ApplicationSettingsObserver>)
 {
-    WorkerAgentManager::the().update_preferred_languages(m_settings->languages());
+    WorkerAgentManager::the().update_preferred_languages();
     update_ui_process_loader_config();
 }
 

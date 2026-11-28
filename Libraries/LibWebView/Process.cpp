@@ -387,6 +387,13 @@ static Optional<Core::Process> fork_from_zygote(ProcessType type, Core::ProcessS
     if (options.search_for_executable_in_path)
         return {};
 
+    // NB: A zygote made for a container with a time zone of its own could make no renderer of any other session.
+    auto const& default_time_zone = Application::web_content_options().default_time_zone;
+    for (size_t i = 0; i + 1 < options.arguments.size(); ++i) {
+        if (options.arguments[i] == "--default-time-zone"sv && (!default_time_zone.has_value() || *default_time_zone != options.arguments[i + 1]))
+            return {};
+    }
+
     if (!s_tried_to_start_zygote) {
         s_tried_to_start_zygote = true;
         auto zygote = Core::Zygote::start(options);

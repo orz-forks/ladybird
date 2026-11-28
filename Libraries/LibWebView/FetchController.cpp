@@ -143,7 +143,7 @@ NonnullRefPtr<NetworkLoader> NetworkLoader::create(BrowsingSession& session, Vie
     auto content_blocking = Application::the().content_blocking_enabled() ? ContentBlocking::Enabled : ContentBlocking::Disabled;
     auto performance_owner = view ? view->owner_view_id().value_or(view->view_id()) : Optional<u64> {};
     auto network_loader = create(client_provider_for(session, performance_owner, move(frame), move(previous_client)), content_blocking, may_read_local_file);
-    if (Application::web_content_options().proxy_autoconfig_url.has_value())
+    if (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())
         network_loader->set_uses_proxy_autoconfig();
     if (view && view->disk_cache_enabled_for_navigations_for_testing())
         network_loader->set_disk_cache_enabled_for_testing();
@@ -151,13 +151,17 @@ NonnullRefPtr<NetworkLoader> NetworkLoader::create(BrowsingSession& session, Vie
     return network_loader;
 }
 
-NonnullRefPtr<Web::LoaderConfigSnapshot const> NetworkLoader::loader_config() const
+NonnullRefPtr<Web::LoaderConfigSnapshot const> NetworkLoader::loader_config(BrowsingSession const& session) const
 {
     auto snapshot = Web::current_loader_config();
-    if (!m_site_compatibility_data_for_testing)
+    auto const& languages_of_container = session.container_settings().preferred_languages;
+    if (!m_site_compatibility_data_for_testing && !languages_of_container.has_value())
         return snapshot;
     auto config = snapshot->config;
-    config.site_compatibility = *m_site_compatibility_data_for_testing;
+    if (m_site_compatibility_data_for_testing)
+        config.site_compatibility = *m_site_compatibility_data_for_testing;
+    if (languages_of_container.has_value())
+        config.preferred_languages = *languages_of_container;
     return make_ref_counted<Web::LoaderConfigSnapshot>(move(config));
 }
 
@@ -501,7 +505,7 @@ NonnullRefPtr<FetchController> fetch(BrowsingSession& session, NonnullRefPtr<Web
     //    response consume body is processResponseConsumeBody, process response end-of-body is processResponseEndOfBody,
     //    task destination is taskDestination, and cross-origin isolated capability is crossOriginIsolatedCapability.
     // NB: The UI process keeps no registry of controllers, so the fetch has no controller token.
-    auto fetch_params = Web::Fetch::Infrastructure::FetchParams::create({}, Web::Fetch::Infrastructure::FetchControlBlock::create(), request, move(timing_info), network_loader->loader_config());
+    auto fetch_params = Web::Fetch::Infrastructure::FetchParams::create({}, Web::Fetch::Infrastructure::FetchControlBlock::create(), request, move(timing_info), network_loader->loader_config(session));
     fetch_params->set_cross_origin_isolated_capability(cross_origin_isolated_capability);
     fetch_params->set_has_response_body_transfer_lease(response_body == FetchController::ResponseBody::LeftInRequestServer);
     fetch_params->set_caller_processes_manual_redirects(manual_redirects == FetchController::ManualRedirects::Processed);

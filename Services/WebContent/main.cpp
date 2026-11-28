@@ -276,10 +276,7 @@ NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(
     };
     install_crash_report_handler();
 
-    if (!default_time_zone.is_empty()) {
-        if (auto result = Core::TimeZone::set_current_time_zone(default_time_zone); result.is_error())
-            dbgln("Failed to set default time zone: {}", result.error());
-    }
+    WebContent::ConnectionFromClient::initialize_time_zone(default_time_zone);
 
     if (file_origins_are_tuple_origins)
         URL::set_file_scheme_urls_have_tuple_origins();

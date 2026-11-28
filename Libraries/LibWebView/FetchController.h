@@ -105,8 +105,9 @@ public:
     // The content blocker does not filter a request whose top-level creation URL's site is one of these hosts.
     void set_sites_without_content_blocking(HashTable<String> sites) { m_sites_without_content_blocking = move(sites); }
 
-    // The settings its fetches read: the UI process's, with the site compatibility data a test gave, if any.
-    NonnullRefPtr<Web::LoaderConfigSnapshot const> loader_config() const;
+    // The settings its fetches in the session read: the UI process's, with the languages of the session's container and
+    // the site compatibility data a test gave, if any.
+    NonnullRefPtr<Web::LoaderConfigSnapshot const> loader_config(BrowsingSession const&) const;
     void set_site_compatibility_data_for_testing(NonnullRefPtr<Web::SharedSiteCompatibilityData const> data) { m_site_compatibility_data_for_testing = move(data); }
 
     // Whether the embedder canceled a request that it loaded, as a blocking listener does.
