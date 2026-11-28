@@ -3957,6 +3957,14 @@ void WebContentPage::did_request_navigation_start(Web::HTML::CrossProcessId navi
         async_navigation_ended(navigable_id, navigation_id);
         return;
     }
+    // NB: A navigation without a start request evaluates a javascript: URL in the document it is in.
+    if (start_request.has_value() && target_navigable->refuses_top_level_navigation(url, start_request->user_involvement)) {
+        // NB: As above, WebDriver BiDi has heard of the start of the navigation.
+        if (auto* webdriver_bidi = WebDriverBiDi::the())
+            webdriver_bidi->navigation_failed(*target_navigable, { .id = navigation_id, .status = WebDriverBiDi::NavigationStatusType::Canceled, .url = url });
+        async_navigation_ended(navigable_id, navigation_id);
+        return;
+    }
 
     if (!start_request.has_value()) {
         if (url.scheme() != "javascript"sv) {

@@ -288,7 +288,26 @@ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult r
         complete_population(nullptr);
         return;
     }
+    if (view_refuses_where_redirects_ended()) {
+        end_population_before_deciding_response_handling();
+        return;
+    }
     process_navigation_response();
+}
+
+// AD-HOC: The view's embedder may keep its top-level navigations to some origins, which a redirect may have left. Where
+//         the redirects went on the way does not count, only where they ended. A refused navigation leaves the document
+//         that was there, rather than an error page in its place.
+bool NavigationLoader::view_refuses_where_redirects_ended()
+{
+    // NB: A history step that loads its entry's document again is no navigation, even if it finalizes one.
+    auto navigation = m_request.navigation_id.has_value() ? m_navigable->navigation_with_id(*m_request.navigation_id) : nullptr;
+    if (!navigation || navigation->loader().ptr() != this)
+        return false;
+
+    auto const* navigation_params = m_result->navigation_params.get_pointer<NavigationParams>();
+    auto const& final_url = navigation_params ? navigation_params->response->url().value() : m_request.history_entry.url;
+    return m_navigable->refuses_top_level_navigation(final_url, m_request.user_involvement);
 }
 
 bool NavigationLoader::navigation_response_is_current() const

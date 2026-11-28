@@ -856,6 +856,11 @@ bool NavigationParamsCreation::prompt_for_credentials()
     if (!view.has_value())
         return false;
 
+    // NB: The view's embedder may keep its top-level navigations to some origins. A navigation that ends at another one
+    //     is refused once it has its response, so the end user is not asked for credentials for that origin.
+    if (m_navigable.is_top_level_traversable() && !view->allows_top_level_navigation(m_request->current_url()))
+        return false;
+
     auto navigates_top_level_traversable = m_navigable.is_top_level_traversable()
         ? ViewImplementation::NavigatesTopLevelTraversable::Yes
         : ViewImplementation::NavigatesTopLevelTraversable::No;

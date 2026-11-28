@@ -1098,6 +1098,12 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
 
 void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, Optional<WebContentPage::SourceOfNavigation> source, StartedInBrowserUI started_in_browser_ui)
 {
+    // NB: Before anything readies the view for the navigation, which a refused one must leave as it was.
+    if (!allows_top_level_navigation(navigation.url)) {
+        did_refuse_top_level_navigation(navigation.url, navigation.user_involvement);
+        return;
+    }
+
     // NB: A page can't have the browser's UI load a file: URL that its own navigation couldn't.
     if (navigation.url.scheme() == "file"sv && navigation.source_snapshot_params.fetch_client.has_value()) {
         if (!source.has_value() || source->may_read_local_file == MayReadLocalFile::No)
@@ -1195,6 +1201,22 @@ void ViewImplementation::load_html(StringView html)
     traversable().navigate(URL::about_srcdoc(), Utf16String::from_utf8(html));
     if (traversable().has_uncommitted_navigation())
         set_loading_state(true);
+}
+
+void ViewImplementation::set_app_settings(Web::AppSettings settings)
+{
+    m_app_settings = move(settings);
+}
+
+bool ViewImplementation::allows_top_level_navigation(URL::URL const& url) const
+{
+    return m_app_settings.allows_top_level_navigation_to(url);
+}
+
+void ViewImplementation::did_refuse_top_level_navigation(URL::URL const& url, Web::HTML::UserNavigationInvolvement user_involvement)
+{
+    if (on_navigation_blocked)
+        on_navigation_blocked(url, user_involvement);
 }
 
 void ViewImplementation::did_request_certificate_warning(Badge<WebContentPage>, Web::HTML::CrossProcessId document_state_id)
