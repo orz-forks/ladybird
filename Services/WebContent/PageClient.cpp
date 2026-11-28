@@ -25,6 +25,7 @@
 #include <LibIPC/TransportHandle.h>
 #include <LibJS/Console.h>
 #include <LibJS/Runtime/ConsoleObject.h>
+#include <LibJS/Runtime/Promise.h>
 #include <LibMedia/Sinks/AudioOutputFactory.h>
 #include <LibMediaClient/RemotePlaybackManager.h>
 #include <LibWeb/Bindings/MainThreadVM.h>
@@ -67,7 +68,9 @@
 #include <LibWeb/Streams/ReadableStreamDefaultReader.h>
 #include <LibWeb/WebDriver/BiDi/BiDi.h>
 #include <LibWeb/WebDriver/InputState.h>
+#include <LibWeb/WebDriver/JSON.h>
 #include <LibWeb/WebDriver/UserPrompt.h>
+#include <LibWeb/WebIDL/DOMException.h>
 #include <LibWeb/WebIDL/Promise.h>
 #include <LibWebCommon/Geolocation/GeolocationPositionErrorCode.h>
 #include <LibWebCommon/HTML/NavigationPopulationRequest.h>
@@ -2823,6 +2826,88 @@ void PageClient::run_javascript(StringView js_source)
 
     if (evaluation_status.is_error())
         dbgln("Exception :(");
+}
+
+// The top-level document this page hosts, if it hosts the top-level traversable's.
+static GC::Ptr<Web::DOM::Document> hosted_top_level_document(Web::Page& page)
+{
+    if (!page.has_local_traversable())
+        return {};
+    auto traversable = page.local_traversable();
+    if (!traversable->is_top_level_traversable())
+        return {};
+    return traversable->active_document();
+}
+
+// What a script threw, or a promise was rejected with, as a person would read it. The JSON clone of an Error is an
+// empty object.
+static String describe_exception(JS::Value value)
+{
+    if (value.is_object()) {
+        auto& object = value.as_object();
+        if (auto exception = Web::Bindings::dom_exception_report_details(object); exception.has_value())
+            return MUST(String::formatted("{}: {}", exception->name, exception->message));
+        if (object.error_data()) {
+            auto& vm = object.vm();
+            auto name = object.get_without_side_effects(vm.names.name);
+            auto message = object.get_without_side_effects(vm.names.message);
+            if (!name.is_accessor() && !message.is_accessor())
+                return MUST(String::formatted("{}: {}", name.to_utf16_string_without_side_effects(), message.to_utf16_string_without_side_effects()));
+        }
+    }
+    return value.to_utf16_string_without_side_effects().to_utf8();
+}
+
+static void send_evaluation_result(ConnectionFromClient& client, Web::PageId page_id, u64 request_id, Web::DOM::Document& document, JS::Value value)
+{
+    auto browsing_context = document.browsing_context();
+    if (!browsing_context) {
+        client.async_did_evaluate_javascript(page_id, request_id, {}, {});
+        return;
+    }
+    auto json = Web::WebDriver::json_clone(*browsing_context, value);
+    if (json.is_error()) {
+        client.async_did_evaluate_javascript(page_id, request_id, {}, MUST(String::formatted("The result cannot be serialized as JSON: {}", json.error().message)));
+        return;
+    }
+    client.async_did_evaluate_javascript(page_id, request_id, json.release_value(), {});
+}
+
+void PageClient::evaluate_javascript(u64 request_id, StringView source)
+{
+    auto document = hosted_top_level_document(page());
+    if (!document || !document->window()) {
+        client().async_did_evaluate_javascript(m_id, request_id, {}, {});
+        return;
+    }
+
+    auto& settings = document->relevant_settings_object();
+    auto& realm = settings.realm();
+    auto script = Web::HTML::ClassicScript::create("(parasol evaluate)", Utf16String::from_utf8(source), settings, settings.api_base_url());
+    auto completion = script->run(Web::HTML::ClassicScript::RethrowErrors::Yes);
+    if (completion.is_abrupt()) {
+        client().async_did_evaluate_javascript(m_id, request_id, {}, describe_exception(completion.value()));
+        return;
+    }
+
+    auto value = completion.value();
+    if (!value.is_object() || !is<JS::Promise>(value.as_object())) {
+        send_evaluation_result(client(), m_id, request_id, *document, value);
+        return;
+    }
+
+    // AD-HOC: An execution context is required for Promise creation hooks.
+    Web::HTML::TemporaryExecutionContext execution_context { realm, Web::HTML::TemporaryExecutionContext::CallbacksEnabled::Yes };
+    auto promise = Web::WebIDL::create_resolved_promise(realm, value);
+    auto on_fulfilled = GC::create_function(GC::Heap::the(), GC::captures(*this, *document, request_id), [](auto& self, auto& document, auto& request_id, JS::Value value) -> Web::WebIDL::ExceptionOr<JS::Value> {
+        send_evaluation_result(self.client(), self.id(), request_id, document, value);
+        return JS::js_undefined();
+    });
+    auto on_rejected = GC::create_function(GC::Heap::the(), GC::captures(*this, request_id), [](auto& self, auto& request_id, JS::Value reason) -> Web::WebIDL::ExceptionOr<JS::Value> {
+        self.client().async_did_evaluate_javascript(self.id(), request_id, {}, describe_exception(reason));
+        return JS::js_undefined();
+    });
+    Web::WebIDL::react_to_promise(promise, on_fulfilled, on_rejected);
 }
 
 void PageClient::did_output_js_console_message(WebView::ConsoleOutput console_output)

@@ -3754,6 +3754,15 @@ void ConnectionFromClient::run_javascript(Web::PageId page_id, String js_source)
         page->run_javascript(js_source);
 }
 
+void ConnectionFromClient::evaluate_javascript(Web::PageId page_id, u64 request_id, String source)
+{
+    if (auto page = this->page(page_id); page.has_value()) {
+        page->evaluate_javascript(request_id, source);
+        return;
+    }
+    async_did_evaluate_javascript(page_id, request_id, {}, {});
+}
+
 void ConnectionFromClient::did_open_dialog_in_another_process(Web::PageId page_id, Web::Page::PendingDialog dialog, Utf16String message)
 {
     if (auto page = this->page(page_id); page.has_value())

@@ -396,6 +396,7 @@ void ViewImplementation::did_change_ongoing_navigation(Badge<CanonicalNavigable>
 void ViewImplementation::did_change_active_document(Badge<CanonicalTraversable>)
 {
     m_page_translation->did_change_active_document();
+    end_pending_javascript_evaluations();
     // A prompt the document that asked has left behind goes unanswered: the user ignored it.
     ignore_pending_permission_prompts();
     report_permission_presence();
@@ -1018,6 +1019,44 @@ void ViewImplementation::did_refuse_top_level_navigation(URL::URL const& url, We
 {
     if (on_navigation_blocked)
         on_navigation_blocked(url, user_involvement);
+}
+
+void ViewImplementation::evaluate_javascript(u64 request_id, String source)
+{
+    auto page = has_traversable() ? traversable().display_page() : nullptr;
+    if (!page || !page->is_open()) {
+        if (on_evaluate_javascript_result)
+            on_evaluate_javascript_result(request_id, {}, {}, EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
+        return;
+    }
+    m_pending_javascript_evaluations.set(request_id, *page);
+    page->async_evaluate_javascript(request_id, move(source));
+}
+
+void ViewImplementation::did_evaluate_javascript(Badge<WebContentPage>, WebContentPage& page, u64 request_id, Optional<JsonValue> value, Optional<String> error)
+{
+    auto pending = m_pending_javascript_evaluations.find(request_id);
+    if (pending == m_pending_javascript_evaluations.end() || pending->value.ptr() != &page)
+        return;
+    m_pending_javascript_evaluations.remove(pending);
+
+    auto error_kind = EVALUATE_JAVASCRIPT_SUCCEEDED;
+    if (error.has_value())
+        error_kind = EVALUATE_JAVASCRIPT_THREW;
+    else if (!value.has_value())
+        error_kind = EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED;
+    if (on_evaluate_javascript_result)
+        on_evaluate_javascript_result(request_id, value, error, error_kind);
+}
+
+// The document a pending evaluation runs in is gone, and with it what its promise would have settled to.
+void ViewImplementation::end_pending_javascript_evaluations()
+{
+    auto pending = move(m_pending_javascript_evaluations);
+    for (auto const& evaluation : pending) {
+        if (on_evaluate_javascript_result)
+            on_evaluate_javascript_result(evaluation.key, {}, {}, EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
+    }
 }
 
 void ViewImplementation::did_request_certificate_warning(Badge<WebContentPage>, URL::URL const& url, Web::HTML::CrossProcessId document_state_id)
@@ -4319,7 +4358,8 @@ void ViewImplementation::display_page_changed(RefPtr<WebContentPage> previous_pa
         m_debugger_overlay_pointer_state.reset();
         fail_pending_debugger_requests();
         reject_pending_selection_requests();
-            reset_page_media_state();
+        end_pending_javascript_evaluations();
+        reset_page_media_state();
 
         // Keep showing the outgoing page until the page paints its first frame.
         m_backing_stores->keep_front_as_backup();
@@ -4573,6 +4613,7 @@ void ViewImplementation::did_close_browsing_context(Badge<WebContentPage>)
 {
     discard_webdriver_input_commands();
     reject_pending_selection_requests();
+    end_pending_javascript_evaluations();
 
     // https://html.spec.whatwg.org/multipage/document-sequences.html#destroy-a-top-level-traversable
     // 6. Invoke WebDriver BiDi navigable destroyed with traversable.
@@ -5048,6 +5089,7 @@ void ViewImplementation::handle_web_content_process_crash(WebContentCrashReason 
     }
 
     reject_pending_selection_requests();
+    end_pending_javascript_evaluations();
     // Nothing will finish the input events the crashed process still held, and the events another process holds
     // for this tab are stale once its tree is abandoned or restored.
     m_pending_input_events.clear();
@@ -5136,6 +5178,7 @@ void ViewImplementation::respawn_web_content_process_after_crash()
     // Nothing answers the crashed page's requests.
     fail_pending_debugger_requests();
     reject_pending_selection_requests();
+    end_pending_javascript_evaluations();
     // A queued test-state reset awaiting the crashed process's reply can never complete.
     if (auto queue_promise = move(m_pending_test_state_reset_queue_promise))
         queue_promise->resolve({});

@@ -1331,6 +1331,11 @@ void WebContentPage::did_get_selected_text(u64 request_id, ByteString selection)
     view().did_receive_selected_text({}, request_id, move(selection));
 }
 
+void WebContentPage::did_evaluate_javascript(u64 request_id, Optional<JsonValue> value, Optional<String> error)
+{
+    view().did_evaluate_javascript({}, *this, request_id, move(value), move(error));
+}
+
 void WebContentPage::did_get_selected_text_for_lookup(u64 request_id, Optional<DictionaryLookup> lookup)
 {
 

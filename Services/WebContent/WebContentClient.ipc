@@ -188,6 +188,8 @@ endpoint WebContentClient routed by Web::PageId page_id
     did_select_word_for_dictionary_lookup(Web::PageId page_id, u64 request_id, bool selected) =|
     did_cut_selected_text(Web::PageId page_id, u64 request_id, ByteString selection) =|
 
+    did_evaluate_javascript(Web::PageId page_id, u64 request_id, Optional<JsonValue> value, Optional<String> error) =|
+
     did_change_favicon(Web::PageId page_id, Gfx::ShareableBitmap favicon) =|
 
     did_request_document_cookie_version_index(Web::PageId page_id, Web::HTML::EnvironmentId environment_id, i64 document_id, String domain) =|
