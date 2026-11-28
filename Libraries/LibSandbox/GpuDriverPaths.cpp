@@ -341,6 +341,45 @@ static ErrorOr<void> add_loader_manifest_paths(Vector<PathRule>& paths, HashTabl
     return {};
 }
 
+// libgbm loads its backend when the first device is created, after Landlock is in place, from the directories in
+// GBM_BACKENDS_PATH or else from the one that it was built with. We cannot tell the latter, but it is among the library
+// directories of the systems that use it, which are allowed already.
+static ErrorOr<void> add_gbm_backend_paths(Vector<PathRule>& paths, HashTable<ByteString>& visited)
+{
+    auto backend_directories = Core::Environment::get("GBM_BACKENDS_PATH"sv);
+    if (!backend_directories.has_value())
+        return {};
+
+    for (auto directory : backend_directories->split_view(':')) {
+        if (!directory.starts_with('/'))
+            continue;
+        auto metadata = Core::System::stat(directory);
+        if (metadata.is_error() || !S_ISDIR(metadata.value().st_mode))
+            continue;
+        TRY(add_path_if_exists(paths, directory, PathRule::Access::ReadOnly));
+
+        ErrorOr<void> result;
+        auto flags = static_cast<Core::DirIterator::Flags>(Core::DirIterator::SkipDots | Core::DirIterator::NoStat);
+        // NB: A directory that we cannot list only costs us what its backends need, so we let it go.
+        (void)Core::Directory::for_each_entry(directory, flags, [&](Core::DirectoryEntry const& entry, Core::Directory const&) -> ErrorOr<IterationDecision> {
+            if (!entry.name.ends_with("_gbm.so"sv))
+                return IterationDecision::Continue;
+            auto backend_path = LexicalPath::join(directory, entry.name).string();
+            auto backend_metadata = Core::System::stat(backend_path);
+            if (backend_metadata.is_error() || !S_ISREG(backend_metadata.value().st_mode))
+                return IterationDecision::Continue;
+            // A backend may be a symbolic link into another directory, as in the driver directory of NixOS, and Landlock
+            // checks the file that it points to.
+            result = add_path_if_exists(paths, backend_path, PathRule::Access::ReadOnly);
+            if (!result.is_error())
+                result = add_library_dependency_paths(paths, backend_path, visited);
+            return result.is_error() ? IterationDecision::Break : IterationDecision::Continue;
+        });
+        TRY(result);
+    }
+    return {};
+}
+
 // A shader cache only makes the driver faster. If we cannot create or open its directory, for example because another
 // user owns it, we leave it out and the driver runs without its disk cache.
 static ErrorOr<void> add_shader_cache_path(Vector<PathRule>& paths, ByteString const& path)
@@ -416,6 +455,7 @@ ErrorOr<void> add_gpu_driver_paths(Vector<PathRule>& paths)
     TRY(add_path_if_exists(paths, "/usr/share/egl"sv, PathRule::Access::ReadOnly));
     HashTable<ByteString> visited;
     TRY(add_loader_manifest_paths(paths, visited));
+    TRY(add_gbm_backend_paths(paths, visited));
 
     // NB: GPU drivers read these while they set up and while they run. They used to do the setup before Landlock was in
     //     place, and in threads that it never confined.

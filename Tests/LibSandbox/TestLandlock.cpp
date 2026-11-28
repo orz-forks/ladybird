@@ -577,3 +577,23 @@ TEST_CASE(gpu_driver_paths_survive_libraries_that_need_each_other)
     EXPECT(allows_reading(rules, directory.path("liba.so"sv)));
     EXPECT(allows_reading(rules, directory.path("libb.so"sv)));
 }
+
+TEST_CASE(gpu_driver_paths_allow_the_gbm_backends_and_what_they_load)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "gbm"sv, "dependencies"sv, "deeper"sv, "unrelated"sv });
+
+    write_elf_library(directory.path("gbm/test_gbm.so"sv), { .needed = { "libdependency.so" }, .runpath = directory.path("dependencies"sv) });
+    write_elf_library(directory.path("dependencies/libdependency.so"sv), { .needed = {}, .runpath = directory.path("deeper"sv) });
+    // libgbm only loads the files that end in _gbm.so.
+    write_elf_library(directory.path("gbm/libunrelated.so"sv), { .needed = {}, .runpath = directory.path("unrelated"sv) });
+
+    ScopedEnvironmentVariable backends { "GBM_BACKENDS_PATH", ByteString::formatted("relative/gbm:{}", directory.path("gbm"sv)) };
+    auto rules = gpu_driver_rules_for(directory, directory.path("no-drivers"sv));
+    EXPECT(allows_reading(rules, directory.path("gbm"sv)));
+    EXPECT(allows_reading(rules, directory.path("dependencies"sv)));
+    EXPECT(allows_reading(rules, directory.path("dependencies/libdependency.so"sv)));
+    EXPECT(allows_reading(rules, directory.path("deeper"sv)));
+    EXPECT(!allows_reading(rules, directory.path("unrelated"sv)));
+    EXPECT(!allows_reading(rules, "relative/gbm"sv));
+}
