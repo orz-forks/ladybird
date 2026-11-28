@@ -392,12 +392,12 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
         arguments.append(ByteString::number(maybe_https_echo_server_port.value()));
     }
 
-    if (web_content_options.default_time_zone.has_value()) {
+    if (auto time_zone = session.time_zone(); time_zone.has_value()) {
         arguments.append("--default-time-zone");
-        arguments.append(web_content_options.default_time_zone.value());
+        arguments.append(*time_zone);
     }
 
-    if (web_content_options.proxy_autoconfig_url.has_value())
+    if (web_content_options.proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())
         arguments.append(ByteString::formatted("--proxy-autoconfig-url={}", *web_content_options.proxy_autoconfig_url));
     if (auto server = mach_server_name(); server.has_value()) {
         arguments.append("--mach-server-name"sv);
@@ -451,9 +451,10 @@ ErrorOr<IPC::TransportHandle> launch_webrtc_client_process(WebContentClient& cli
     Vector<ByteString> arguments;
     if (WebView::Application::browser_options().disable_sandbox == DisableSandbox::Yes)
         arguments.append("--disable-sandbox"sv);
-    // None of WebRTC's traffic could go through a proxy, so with one configured the helper gets no network access at
-    // all rather than reveal the user's address.
-    if (!Application::request_server_options().proxy_configuration.is_empty() || Application::web_content_options().proxy_autoconfig_url.has_value())
+    // None of WebRTC's traffic could go through a proxy, so with one configured for the renderer's session the helper
+    // gets no network access at all rather than reveal the user's address.
+    auto const& session = client.session();
+    if (!session.proxy_configuration().is_empty() || (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig()))
         arguments.append("--disable-network"sv);
     if (auto server = mach_server_name(); server.has_value()) {
         arguments.append("--mach-server-name"sv);
@@ -679,7 +680,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     if (site.has_value())
         client->async_set_top_level_site(*site);
     client->async_set_disk_cache_settings(Application::settings().disk_cache_settings());
-    client->async_set_proxy_configuration(request_server_options.proxy_configuration);
+    client->async_set_proxy_configuration(session.proxy_configuration());
     if (!Application::settings().dns_settings().has<SystemDNS>())
         apply_dns_settings(*client);
 

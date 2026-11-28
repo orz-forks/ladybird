@@ -19,9 +19,11 @@
 #include <AK/Utf16String.h>
 #include <AK/Utf16StringBuilder.h>
 #include <LibCompositing/FontServiceClient.h>
+#include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Process.h>
 #include <LibCore/StatsLog.h>
+#include <LibCore/TimeZone.h>
 #include <LibDevTools/IndexedDBSerialization.h>
 #include <LibGC/Heap.h>
 #include <LibGC/Internals.h>
@@ -118,6 +120,7 @@
 #include <WebContent/WebContentCompositorHost.h>
 #include <WebContent/WebDriverBiDi.h>
 #include <WebContent/Worker/WorkerThread.h>
+#include <time.h>
 
 namespace WebContent {
 
@@ -3925,10 +3928,52 @@ void ConnectionFromClient::toggle_media_controls_state(Web::PageId page_id)
         page->page().toggle_media_controls_state();
 }
 
+// What TZ was when the process started, which following the system's time zone again goes back to.
+static Optional<ByteString> s_time_zone_environment_at_start;
+static bool s_follows_system_time_zone { true };
+
+void ConnectionFromClient::initialize_time_zone(StringView time_zone)
+{
+    s_time_zone_environment_at_start = Core::Environment::get("TZ"sv).map([](auto value) { return value.to_byte_string(); });
+    if (time_zone.is_empty())
+        return;
+    if (auto result = Core::TimeZone::set_current_time_zone(time_zone); result.is_error()) {
+        dbgln("Failed to set default time zone: {}", result.error());
+        return;
+    }
+    s_follows_system_time_zone = false;
+}
+
 void ConnectionFromClient::system_time_zone_changed()
 {
+    // NB: A time zone the process was given stays until it is given another.
+    if (!s_follows_system_time_zone)
+        return;
     JS::clear_system_time_zone_cache();
     Unicode::clear_system_time_zone_cache();
+}
+
+void ConnectionFromClient::set_time_zone(Optional<String> time_zone)
+{
+    if (time_zone.has_value()) {
+        if (auto result = Core::TimeZone::set_current_time_zone(*time_zone); result.is_error()) {
+            dbgln("Failed to set time zone {}: {}", *time_zone, result.error());
+            return;
+        }
+        s_follows_system_time_zone = false;
+    } else {
+        if (s_time_zone_environment_at_start.has_value())
+            (void)Core::Environment::set("TZ"sv, *s_time_zone_environment_at_start, Core::Environment::Overwrite::Yes);
+        else
+            (void)Core::Environment::unset("TZ"sv);
+        tzset();
+        Unicode::clear_system_time_zone_cache();
+        // NB: This makes the system's time zone ICU's default again, which setting another one replaced.
+        auto system_time_zone = Unicode::current_time_zone();
+        (void)Unicode::set_current_time_zone(system_time_zone.utf16_view());
+        s_follows_system_time_zone = true;
+    }
+    JS::clear_system_time_zone_cache();
 }
 
 void ConnectionFromClient::set_system_font_family(String family)

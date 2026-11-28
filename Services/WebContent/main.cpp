@@ -251,10 +251,7 @@ NEVER_INLINE static ErrorOr<ProcessState> initialize_process(Main::Arguments arg
     if (auto result = Core::Platform::set_current_thread_qos(Core::Platform::ThreadQoS::UserInteractive, -1); result.is_error())
         warnln("Could not set main thread QoS: {}", result.error());
 
-    if (!default_time_zone.is_empty()) {
-        if (auto result = Core::TimeZone::set_current_time_zone(default_time_zone); result.is_error())
-            dbgln("Failed to set default time zone: {}", result.error());
-    }
+    WebContent::ConnectionFromClient::initialize_time_zone(default_time_zone);
 
     if (file_origins_are_tuple_origins)
         URL::set_file_scheme_urls_have_tuple_origins();

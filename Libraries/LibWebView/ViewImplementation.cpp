@@ -2037,7 +2037,7 @@ void ViewImplementation::send_preferences_to_page(WebContentPage& page)
     page.async_set_preferred_color_scheme(preferred_color_scheme_for_page(page));
     page.async_set_preferred_contrast(contrast_for_pages(m_preferred_contrast));
     page.async_set_preferred_motion(motion_for_pages(m_preferred_motion));
-    page.async_set_preferred_languages(Application::settings().languages());
+    page.async_set_preferred_languages(session().preferred_languages());
     page.async_set_zoom_level(m_zoom_level);
     send_browsing_behavior(page);
     send_autoplay_settings(page);
@@ -5230,7 +5230,7 @@ String ViewImplementation::current_host_for_settings() const
 
 void ViewImplementation::languages_changed()
 {
-    auto const& languages = Application::settings().languages();
+    auto const& languages = session().preferred_languages();
     traversable().for_each_hosting_page([&](WebContentPage& page) {
         page.async_set_preferred_languages(languages);
     });

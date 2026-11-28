@@ -274,7 +274,7 @@ ErrorOr<NonnullRefPtr<WebWorkerClient>> WorkerAgentManager::create_worker_client
     // the page's.
     client->async_set_user_agent(Application::the().user_agent_string());
     client->async_set_navigator_compatibility_mode(Application::the().navigator_compatibility_mode());
-    client->async_set_preferred_languages(Application::settings().languages());
+    client->async_set_preferred_languages(session.preferred_languages());
 
     m_clients.append(client);
     return client;
@@ -376,10 +376,11 @@ void WorkerAgentManager::update_navigator_compatibility_mode(Web::NavigatorCompa
     });
 }
 
-void WorkerAgentManager::update_preferred_languages(Vector<String> const& preferred_languages)
+void WorkerAgentManager::update_preferred_languages()
 {
     for_each_client_with_inside_settings([&](WebWorkerClient& client, auto const&) {
-        client.async_set_preferred_languages(preferred_languages);
+        if (auto session = client.session())
+            client.async_set_preferred_languages(session->preferred_languages());
         return IterationDecision::Continue;
     });
 }

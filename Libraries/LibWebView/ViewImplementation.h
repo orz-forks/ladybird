@@ -146,6 +146,8 @@ public:
 
     IsPrivate is_private() const { return m_is_private; }
     BrowsingSession& session() const { return *m_session; }
+    // The session's languages changed apart from the browser's, as a container's do.
+    void session_languages_changed() { languages_changed(); }
 
     // Asks the user, unless an identical prompt is already up, in which case its answer goes to every request for it.
     void request_permission_prompt(PermissionPromptRequest, PermissionPromptCallback);

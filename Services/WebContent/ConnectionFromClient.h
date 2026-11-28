@@ -62,6 +62,9 @@ class ConnectionFromClient final
 public:
     ~ConnectionFromClient() override;
 
+    // The process starts in the time zone it was given, or else follows the system's, which TZ names if it is set.
+    static void initialize_time_zone(StringView time_zone);
+
     virtual void die() override;
 
     void request_file(Web::PageId page_id, Web::FileRequest);
@@ -352,6 +355,7 @@ private:
     virtual void unmark_text_from_input_method(Web::PageId page_id) override;
 
     virtual void system_time_zone_changed() override;
+    virtual void set_time_zone(Optional<String> time_zone) override;
     virtual void set_system_font_family(String family) override;
 
     virtual void set_gamepad_state_buffer(Web::Gamepad::GamepadStateBuffer gamepad_state_buffer) override;

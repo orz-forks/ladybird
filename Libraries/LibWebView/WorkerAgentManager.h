@@ -69,7 +69,8 @@ public:
     // reaches every live worker too.
     void update_user_agent(String const&);
     void update_navigator_compatibility_mode(Web::NavigatorCompatibilityMode);
-    void update_preferred_languages(Vector<String> const&);
+    // Each worker reports the languages of its session, which are a container's own or the browser's.
+    void update_preferred_languages();
     void notify_compositor_process_reconnected(u64 compositor_generation);
 
     void close_worker_agent(WebContentClient&, Web::HTML::WorkerAgentId, Web::HTML::WorkerAgentOwnerToken);

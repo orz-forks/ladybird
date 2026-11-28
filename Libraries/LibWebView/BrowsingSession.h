@@ -58,6 +58,13 @@ public:
     // Whether the container was temporary when the session began, so that it keeps nothing on disk. A change to the
     // container's settings only applies to its next session.
     bool is_temporary_container() const { return m_is_temporary_container; }
+
+    // What the session uses: its container's, or else the browser's.
+    HTTP::ProxyConfiguration const& proxy_configuration() const;
+    Vector<String> const& preferred_languages() const;
+    Optional<StringView> time_zone() const;
+    // A container with a proxy of its own leaves the browser's proxy auto-config script to the others.
+    bool uses_browser_proxy_autoconfig() const { return !m_container_settings.proxy.has_value(); }
     // Names the cache directories of the container's sites, besides the key of the ordinary session's. Empty for a
     // session that keeps no disk cache of its own.
     ByteBuffer container_cache_key;
