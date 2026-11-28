@@ -316,12 +316,12 @@ void WebContentClient::set_extension_of_hosted_sandboxed_documents(Extension& ex
         m_extension_of_hosted_sandboxed_documents = extension;
 }
 
-RefPtr<WebContentClient> WebContentClient::process_hosting_extension(StringView extension_uuid, IsPrivate is_private)
+RefPtr<WebContentClient> WebContentClient::process_hosting_extension(StringView extension_uuid, BrowsingSession const& session)
 {
     RefPtr<WebContentClient> process;
     for_each_client([&](WebContentClient& client) {
         auto hosted_extension = client.hosted_extension();
-        if (client.is_open() && !client.has_requested_close() && client.is_private() == is_private && hosted_extension && hosted_extension->uuid() == extension_uuid) {
+        if (client.is_open() && !client.has_requested_close() && &client.session() == &session && hosted_extension && hosted_extension->uuid() == extension_uuid) {
             process = client;
             return IterationDecision::Break;
         }

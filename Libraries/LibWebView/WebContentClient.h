@@ -200,7 +200,7 @@ public:
     // Whether the process has hosted such documents, of an extension that may have unloaded since.
     bool has_hosted_sandboxed_documents_of_an_extension() const { return m_extension_of_hosted_sandboxed_documents; }
     // The process of the browsing session that hosts the pages of the extension with the UUID, if there is one.
-    static RefPtr<WebContentClient> process_hosting_extension(StringView extension_uuid, IsPrivate);
+    static RefPtr<WebContentClient> process_hosting_extension(StringView extension_uuid, BrowsingSession const&);
     // A process can take in a tab of an origin only if all it has ever hosted, and so may still hold, is tabs of that
     // origin with their same-site and data: URL iframes. An origin-keyed tab keeps apart from the other origins of
     // its site, so it only joins origin-keyed tabs of its origin, in a process that has not hosted iframes of those

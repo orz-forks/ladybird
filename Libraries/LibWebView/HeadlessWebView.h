@@ -56,6 +56,7 @@ public:
 
 protected:
     HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, IsPrivate = IsPrivate::No);
+    HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, NonnullRefPtr<BrowsingSession>);
 
     void propagate_web_content_crash(WebContentCrashReason);
     HeadlessWebView& adopt_child_web_view(NonnullOwnPtr<HeadlessWebView>);

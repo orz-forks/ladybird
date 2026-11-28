@@ -1328,15 +1328,15 @@ RefPtr<WebContentClient> CanonicalNavigable::process_to_host(CanonicalDocument c
         // NB: A process that acted for an extension that unloaded since acts for none, even if it loaded again.
         if (process && process->hosted_extension() && process->hosted_extension_uuid() == extension_uuid)
             return process;
-        // NB: A top-level navigable has no reporting page, but the view that displays it is as private as its tab.
-        Optional<IsPrivate> is_private;
+        // NB: A top-level navigable has no reporting page, but the view that displays it is in the session of its tab.
+        RefPtr<BrowsingSession> session;
         if (auto reporting_page = this->reporting_page())
-            is_private = reporting_page->client().is_private();
+            session = reporting_page->client().session();
         else if (auto view = top_level_traversable().view(); view.has_value())
-            is_private = view->is_private();
-        if (!is_private.has_value())
+            session = view->session();
+        if (!session)
             return nullptr;
-        return WebContentClient::process_hosting_extension(*extension_uuid, *is_private);
+        return WebContentClient::process_hosting_extension(*extension_uuid, *session);
     }
     // NB: The sandboxed documents of an extension's pages load the files of the extension as those pages do, so they
     //     go only to the process that hosts them, which no other document made it host. A process that hosted them for
@@ -1432,7 +1432,7 @@ ErrorOr<NonnullRefPtr<WebContentPage>> CanonicalNavigable::obtain_page_to_host_i
         host->register_embedded_page(page_id, traversable);
         traversable.represent_group_in(*host);
     } else {
-        auto process = TRY(Application::the().launch_child_frame_web_content_process(reporting_page()->client().is_private(), traversable.remote_navigable_graph(), id(), current_entry_descriptor(), traversable.system_visibility_state()));
+        auto process = TRY(Application::the().launch_child_frame_web_content_process(reporting_page()->client().session(), traversable.remote_navigable_graph(), id(), current_entry_descriptor(), traversable.system_visibility_state()));
         host = move(process.client);
         page_id = process.page_id;
         host->register_embedded_page(page_id, traversable);

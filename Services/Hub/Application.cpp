@@ -386,7 +386,11 @@ static_assert(sizeof(Web::HTML::ActivateTab) == sizeof(i32) && to_underlying(Web
 u64 FFI::hub_create_blank_view(View const* source, bool is_private)
 {
     auto initial_state = source ? source->initial_state_for_related_view() : View::InitialState {};
-    initial_state.is_private = is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
+    // NB: A tab that may not be private is in the ordinary session, whatever session its source is in.
+    if (!is_private) {
+        initial_state.is_private = WebView::IsPrivate::No;
+        initial_state.session = Application::default_session();
+    }
     auto* view = Application::the().create_view_for_new_tab(move(initial_state));
     return view ? view->view_id() : 0;
 }

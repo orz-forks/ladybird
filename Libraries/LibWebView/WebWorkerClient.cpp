@@ -363,8 +363,12 @@ void WebWorkerClient::request_compositor_connection(IPC::ChannelEnd<CompositorWe
 
 void WebWorkerClient::did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage message)
 {
+    // NB: A worker whose session has ended has no one left to hear from it.
+    auto session = m_session.strong_ref();
+    if (!session)
+        return;
     if (auto settings = hosted_environment(message.environment_id); settings.has_value())
-        WorkerAgentManager::the().post_broadcast_channel_message(move(message), *settings, *this, m_is_private);
+        WorkerAgentManager::the().post_broadcast_channel_message(move(message), *settings, *this, *session);
 }
 
 void WebWorkerClient::did_schedule_service_worker_job(Web::ServiceWorker::ServiceWorkerJobRequest request, IPC::Reply<Web::ServiceWorker::ServiceWorkerJobResult> reply)
