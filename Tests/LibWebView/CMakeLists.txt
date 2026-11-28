@@ -70,6 +70,7 @@ add_dependencies(TestLibWebView Compositor ImageDecoder RequestServer SystemProb
 
 set(TEST_SOURCES
     TestAccessibilityTreeManager.cpp
+    TestAppSettings.cpp
     TestAudioServerActivity.cpp
     TestAutocompleteMuxer.cpp
     TestAutocompleteRanker.cpp
@@ -156,6 +157,7 @@ endif()
 if (NOT WIN32)
     set(HEADLESS_TEST_SOURCES
         TestApplicationDestruction.cpp
+        TestAppWebView.cpp
         TestAutocomplete.cpp
         TestBeforeUnload.cpp
         TestBrowserHistoryTraversal.cpp
@@ -262,6 +264,13 @@ if (NOT WIN32)
     if (APPLE)
         target_compile_definitions(TestLibWebView PRIVATE LADYBIRD_BINARY_PATH="$<TARGET_FILE_DIR:ladybird>")
     endif()
+endif()
+
+# The cases of one file, on their own: parasol-ladybird ctest runs them by these names.
+add_test(NAME TestAppSettings COMMAND TestLibWebView "app_settings_*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+if (NOT WIN32)
+    add_test(NAME TestAppWebView COMMAND TestLibWebView "app_web_view*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(TestAppWebView PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
 endif()
 
 if (BUILD_TESTING AND NOT WIN32)
