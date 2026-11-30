@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <LibCore/HelperProcessNames.h>
 #include <LibPlatformFeatures/Feature.h>
 
 namespace PlatformFeatures {
@@ -174,11 +175,11 @@ StringView process_name(FeatureProcess process)
 {
     switch (process) {
     case FeatureProcess::Compositor:
-        return "ladybird-gpu"sv;
+        return LADYBIRD_HELPER_PREFIX "gpu"sv;
     case FeatureProcess::VideoDecoderServer:
-        return "ladybird-video"sv;
+        return LADYBIRD_HELPER_PREFIX "video"sv;
     case FeatureProcess::MediaServer:
-        return "ladybird-media"sv;
+        return LADYBIRD_HELPER_PREFIX "media"sv;
     }
     VERIFY_NOT_REACHED();
 }

@@ -13,6 +13,9 @@
 #include <LibMain/Main.h>
 #include <string.h>
 #include <time.h>
+#if defined(AK_OS_LINUX)
+#    include <sys/prctl.h>
+#endif
 #if defined(AK_OS_WINDOWS)
 #    include <AK/Windows.h>
 #endif
@@ -33,6 +36,15 @@ int return_code_for_errors()
 NO_STACK_PROTECTOR int main(int argc, char** argv)
 {
     tzset();
+
+#if defined(AK_OS_LINUX)
+    // NB: Before Linux 6.14, a program that is executed by its descriptor, as the helpers are, is named after the number
+    //     of the descriptor.
+    if (argc > 0) {
+        auto const* last_slash = strrchr(argv[0], '/');
+        (void)prctl(PR_SET_NAME, last_slash ? last_slash + 1 : argv[0]);
+    }
+#endif
 
 #if defined(AK_OS_WINDOWS)
     windows_init();

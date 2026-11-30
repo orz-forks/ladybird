@@ -8,6 +8,7 @@
 #include <LibCore/BrowserVersion.h>
 #include <LibCore/Environment.h>
 #include <LibCore/GeolocationProvider.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibMain/Main.h>
@@ -93,7 +94,7 @@ static ErrorOr<int> run_hub_in_place_of_this_process(ByteString const& hub_path,
     hub_arguments.insert(options_end, ByteString::formatted("--ui-pid={}", Core::System::getpid()));
 
     Core::ProcessSpawnOptions spawn_options {
-        .name = "ladybird-hub"sv,
+        .name = LADYBIRD_HELPER_PREFIX "hub"sv,
         .executable = hub_path,
         .arguments = hub_arguments,
     };

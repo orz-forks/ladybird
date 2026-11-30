@@ -142,6 +142,7 @@ mod entry {
         resource_map_path: FfiBytes,
         cache_path: FfiBytes,
         stats_log_directory: FfiBytes,
+        process_name: FfiBytes,
         is_test_mode: bool,
         curl_wakes_all_pending_transfers: bool,
         guess_mime_type: Option<GuessMimeType>,
@@ -239,8 +240,13 @@ mod entry {
         }
 
         // SAFETY: The caller promises that the bytes are readable.
-        let stats_log_directory = unsafe { ffi_options.stats_log_directory.to_string() };
-        let stats_log = StatsLog::create(&stats_log_directory, "ladybird-net", ffi_options.sample_allocators)?;
+        let (stats_log_directory, process_name) = unsafe {
+            (
+                ffi_options.stats_log_directory.to_string(),
+                ffi_options.process_name.to_string(),
+            )
+        };
+        let stats_log = StatsLog::create(&stats_log_directory, process_name, ffi_options.sample_allocators)?;
 
         let guess_mime_type = ffi_options.guess_mime_type;
         let options = Options {

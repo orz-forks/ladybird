@@ -7,6 +7,7 @@
 #include <LibCore/ArgsParser.h>
 #include <LibCore/CrashHandler.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/InheritedHandles.h>
 #include <LibCore/Platform/TaskRole.h>
 #include <LibCore/Platform/ThreadQoS.h>
@@ -89,7 +90,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
         warnln("Could not set main thread QoS: {}", result.error());
 
     auto& event_loop = Core::EventLoop::initialize_for_current_thread();
-    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-video"sv));
+    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, LADYBIRD_HELPER_PREFIX "video"sv));
 
     Optional<Gfx::GpuDeviceIdentity> gpu_device_identity;
     auto decodes_on_a_gpu_device = features.is_enabled(PlatformFeatures::Feature::VulkanVideo) || features.is_enabled(PlatformFeatures::Feature::D3D12Video);

@@ -28,5 +28,5 @@ if (WIN32)
     ladybird_windows_bin(ScreenCaptureServer CONSOLE)
 endif()
 
-set_target_properties(ScreenCaptureServer PROPERTIES OUTPUT_NAME ladybird-screen)
+set_target_properties(ScreenCaptureServer PROPERTIES OUTPUT_NAME ${LADYBIRD_HELPER_PREFIX}screen)
 ladybird_sign_helper_process(ScreenCaptureServer)

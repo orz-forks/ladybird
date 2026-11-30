@@ -11,6 +11,7 @@
 #include <AK/Vector.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/CrashHandler.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/InheritedHandles.h>
 #include <LibCore/MimeData.h>
 #include <LibCore/Platform/TaskRole.h>
@@ -53,6 +54,8 @@ struct RequestServerOptions {
     RequestServerBytes resource_map_path;
     RequestServerBytes cache_path;
     RequestServerBytes stats_log_directory;
+    // The name of the executable, which the stats log gives the process.
+    RequestServerBytes process_name;
     bool is_test_mode { false };
     // Whether libcurl wakes every transfer that waits for a connection once one can take more of them.
     bool curl_wakes_all_pending_transfers { false };
@@ -199,6 +202,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
         .resource_map_path = to_ffi(resource_map_path),
         .cache_path = to_ffi(cache_path),
         .stats_log_directory = to_ffi(stats_log_directory),
+        .process_name = to_ffi(LADYBIRD_HELPER_PREFIX "net"sv),
         .is_test_mode = enable_test_mode,
 #ifdef LIBCURL_WAKES_ALL_PENDING_TRANSFERS
         .curl_wakes_all_pending_transfers = true,

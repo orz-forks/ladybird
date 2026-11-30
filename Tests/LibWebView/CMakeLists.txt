@@ -22,7 +22,7 @@ if (BUILD_TESTING AND NOT WIN32)
         ladybird_python_test(test-window-size-reaches-every-page.py ARGS $<TARGET_FILE:ladybird>)
         ladybird_python_test(test-worker-error-console.py ARGS $<TARGET_FILE:ladybird>)
 
-        foreach(helper IN ITEMS Compositor:ladybird-gpu ImageDecoder:ladybird-image RequestServer:ladybird-net)
+        foreach(helper IN ITEMS Compositor:${LADYBIRD_HELPER_PREFIX}gpu ImageDecoder:${LADYBIRD_HELPER_PREFIX}image RequestServer:${LADYBIRD_HELPER_PREFIX}net)
             string(REPLACE ":" ";" helper "${helper}")
             list(GET helper 0 test_name)
             list(GET helper 1 process_name)

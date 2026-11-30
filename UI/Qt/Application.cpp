@@ -14,6 +14,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/FileWatcher.h>
 #include <LibCore/GeolocationProvider.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/Socket.h>
 #include <LibCore/System.h>
@@ -570,7 +571,7 @@ struct HubBootstrap : public AtomicRefCounted<HubBootstrap> {
 
 ErrorOr<ByteString> Application::hub_executable_path()
 {
-    for (auto const& path : TRY(WebView::get_paths_for_helper_process("ladybird-hub"sv))) {
+    for (auto const& path : TRY(WebView::get_paths_for_helper_process(LADYBIRD_HELPER_PREFIX "hub"sv))) {
 #if defined(AK_OS_WINDOWS)
         if (FileSystem::exists(path))
             return path;
@@ -720,7 +721,7 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
         [[maybe_unused]] auto time_before_round = UnixDateTime::now();
 
         Core::ProcessSpawnOptions spawn_options {
-            .name = "ladybird-hub"sv,
+            .name = LADYBIRD_HELPER_PREFIX "hub"sv,
             .executable = hub_path,
             .arguments = round_arguments,
         };

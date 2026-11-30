@@ -93,5 +93,5 @@ if (WIN32)
     ladybird_windows_bin(Compositor CONSOLE MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/ladybird-gpu.manifest")
 endif()
 
-set_target_properties(Compositor PROPERTIES OUTPUT_NAME ladybird-gpu)
+set_target_properties(Compositor PROPERTIES OUTPUT_NAME ${LADYBIRD_HELPER_PREFIX}gpu)
 ladybird_sign_helper_process(Compositor)

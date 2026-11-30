@@ -11,6 +11,7 @@
 #include <LibCore/CrashHandler.h>
 #include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/InheritedHandles.h>
 #include <LibCore/LocalServer.h>
 #include <LibCore/Platform/TaskRole.h>
@@ -333,7 +334,7 @@ NEVER_INLINE NO_STACK_PROTECTOR static ErrorOr<ProcessState> initialize_process(
         install_crash_report_handler();
 #endif
 
-    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-render"sv));
+    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, LADYBIRD_HELPER_PREFIX "render"sv));
 
     if (wait_for_debugger) {
         Core::Process::wait_for_debugger_and_break();

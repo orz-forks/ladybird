@@ -14,6 +14,7 @@
 #include <LibCore/ArgsParser.h>
 #include <LibCore/CrashHandler.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/InheritedHandles.h>
 #include <LibCore/Platform/MainDispatchQueue.h>
 #include <LibCore/Platform/TaskRole.h>
@@ -66,7 +67,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     args_parser.add_option(drm_format_modifiers, "The DRM format modifiers the presentation can import from that GPU", "drm-format-modifiers", 0, "hex,...");
     args_parser.parse(arguments);
 
-    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-gpu"sv));
+    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, LADYBIRD_HELPER_PREFIX "gpu"sv));
 
     if (resource_root.is_empty())
         return Error::from_string_literal("--resource-root is required");

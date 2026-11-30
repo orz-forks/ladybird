@@ -25,6 +25,8 @@ from pathlib import Path
 
 webdriver_helpers = importlib.import_module("test-webdriver-delete-session")
 
+COMPOSITOR = f"{webdriver_helpers.HELPER_PREFIX}gpu"
+
 PAGE = "data:text/html," + urllib.parse.quote(
     """<style>
 #box { width: 100px; height: 100px; background: blue; }
@@ -152,17 +154,15 @@ def run_test(webdriver_binary):
             assert execute(port, session, "return pixelOfNew2DCanvas();") == "0,128,0,255"
             first = take_screenshot(port, session)
 
-            compositors = descendants_named(webdriver.pid, "ladybird-gpu")
-            assert len(compositors) == 1, f"Expected one ladybird-gpu, found {len(compositors)}"
+            compositors = descendants_named(webdriver.pid, COMPOSITOR)
+            assert len(compositors) == 1, f"Expected one {COMPOSITOR}, found {len(compositors)}"
             os.kill(compositors[0], signal.SIGKILL)
 
             assert take_screenshot(port, session) == first
 
             deadline = time.monotonic() + webdriver_helpers.EVENT_TIMEOUT_SECONDS
             while True:
-                replacements = [
-                    pid for pid in descendants_named(webdriver.pid, "ladybird-gpu") if pid != compositors[0]
-                ]
+                replacements = [pid for pid in descendants_named(webdriver.pid, COMPOSITOR) if pid != compositors[0]]
                 if replacements:
                     break
                 if time.monotonic() >= deadline:

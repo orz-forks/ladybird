@@ -5,6 +5,7 @@
  */
 
 #include <AK/AnyOf.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
 #include <LibWebCommon/WebView/Utilities.h>
@@ -24,7 +25,7 @@
 #if !defined(AK_OS_MACOS)
 TEST_CASE(each_helper_process_is_at_one_of_its_paths)
 {
-    for (auto process_name : { "ladybird-gpu"sv, "ladybird-image"sv, "ladybird-net"sv, "ladybird-probe"sv, "ladybird-render"sv }) {
+    for (auto process_name : { LADYBIRD_HELPER_PREFIX "gpu"sv, LADYBIRD_HELPER_PREFIX "image"sv, LADYBIRD_HELPER_PREFIX "net"sv, LADYBIRD_HELPER_PREFIX "probe"sv, LADYBIRD_HELPER_PREFIX "render"sv }) {
         auto paths = TRY_OR_FAIL(WebView::get_paths_for_helper_process(process_name));
         if (!any_of(paths, [](auto const& path) { return FileSystem::exists(path); }))
             FAIL(ByteString::formatted("No file at any path for {}: {}", process_name, paths));
@@ -42,7 +43,7 @@ enum class RendererAtStartup {
 static void check_renderer_launch(RendererAtStartup renderer_at_startup)
 {
     Test::HeadlessTestEnvironment environment { "TestHelperProcessPaths"sv };
-    for (auto name : { "ladybird-gpu"sv, "ladybird-net"sv, "ladybird-probe"sv, "ladybird-render"sv }) {
+    for (auto name : { LADYBIRD_HELPER_PREFIX "gpu"sv, LADYBIRD_HELPER_PREFIX "net"sv, LADYBIRD_HELPER_PREFIX "probe"sv, LADYBIRD_HELPER_PREFIX "render"sv }) {
         for (auto const& path : TRY_OR_FAIL(WebView::get_paths_for_helper_process(name))) {
             if (!FileSystem::exists(path))
                 continue;
@@ -50,7 +51,7 @@ static void check_renderer_launch(RendererAtStartup renderer_at_startup)
             break;
         }
     }
-    auto renderer = LexicalPath::join(environment.directory(), "ladybird-render"sv).string();
+    auto renderer = LexicalPath::join(environment.directory(), LADYBIRD_HELPER_PREFIX "render"sv).string();
     auto binary = ByteString::formatted("{}.bin", renderer);
     if (renderer_at_startup != RendererAtStartup::Present)
         TRY_OR_FAIL(Core::System::rename(renderer, binary));

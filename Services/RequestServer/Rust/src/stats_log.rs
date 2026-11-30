@@ -54,7 +54,7 @@ pub type SampleAllocators = unsafe extern "C" fn(stats: *mut AllocatorStats);
 
 pub struct StatsLog {
     path: String,
-    process_name: &'static str,
+    process_name: String,
     file: File,
     sample_allocators: Option<SampleAllocators>,
 }
@@ -64,7 +64,7 @@ impl StatsLog {
     /// file.
     pub fn create(
         directory: &str,
-        process_name: &'static str,
+        process_name: String,
         sample_allocators: Option<SampleAllocators>,
     ) -> Result<Option<Self>, String> {
         if directory.is_empty() {

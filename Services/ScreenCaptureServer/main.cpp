@@ -7,6 +7,7 @@
 #include <LibCore/ArgsParser.h>
 #include <LibCore/CrashHandler.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/InheritedHandles.h>
 #include <LibCore/Platform/MainDispatchQueue.h>
 #include <LibCore/Platform/TaskRole.h>
@@ -74,7 +75,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     if (auto result = Core::Platform::drain_main_dispatch_queue_in_event_loop(); result.is_error())
         warnln("Unable to drain the main dispatch queue, so no capture will start: {}", result.error());
 #endif
-    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-screen"sv));
+    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, LADYBIRD_HELPER_PREFIX "screen"sv));
 
     if (!is_headless)
         screen_capture_server_create_platform_backend();

@@ -6,6 +6,7 @@
 
 #include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/ResourceImplementationFile.h>
 #include <LibCore/System.h>
 #include <LibTest/TestCase.h>
@@ -154,15 +155,15 @@ TEST_CASE(sites_group_processes_by_privacy)
             names.append(row.child(i)->text(0));
         return names;
     };
-    EXPECT_EQ(child_names(*regular_site), (QStringList { "ladybird-net", "ladybird-render" }));
-    EXPECT_EQ(child_names(*private_site), (QStringList { "ladybird-image", "ladybird-net", "ladybird-render" }));
+    EXPECT_EQ(child_names(*regular_site), (QStringList { LADYBIRD_HELPER_PREFIX "net", LADYBIRD_HELPER_PREFIX "render" }));
+    EXPECT_EQ(child_names(*private_site), (QStringList { LADYBIRD_HELPER_PREFIX "image", LADYBIRD_HELPER_PREFIX "net", LADYBIRD_HELPER_PREFIX "render" }));
 
     private_site->setExpanded(true);
     processes->setCurrentItem(private_site);
     EXPECT(QMetaObject::invokeMethod(window.findChild<QTimer*>(), "timeout", Qt::DirectConnection));
     regular_site = find_row("example.com");
     private_site = find_row("example.com (Private)");
-    auto* ungrouped_request_server = find_row("ladybird-net (Private)");
+    auto* ungrouped_request_server = find_row(LADYBIRD_HELPER_PREFIX "net (Private)");
     EXPECT_EQ(processes->currentItem(), private_site);
     EXPECT(!regular_site->isExpanded());
     EXPECT(private_site->isExpanded());

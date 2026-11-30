@@ -6,6 +6,7 @@
 
 #include <AK/Enumerate.h>
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Notifier.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
@@ -29,7 +30,7 @@ static ErrorOr<Core::Process> spawn_probe(Optional<Gfx::GpuDeviceIdentity> const
         arguments.append(presentation_device->to_byte_string());
     }
 
-    Core::ProcessSpawnOptions options { .name = "ladybird-probe"sv };
+    Core::ProcessSpawnOptions options { .name = LADYBIRD_HELPER_PREFIX "probe"sv };
     options.arguments = arguments;
     options.standard_output = Core::StandardStream::handle(output);
 

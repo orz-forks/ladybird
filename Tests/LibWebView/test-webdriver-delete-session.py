@@ -19,6 +19,9 @@ import time
 EVENT_TIMEOUT_SECONDS = 30
 WEBDRIVER_REQUEST_TIMEOUT_SECONDS = 60
 
+# What the names of the helper executables start with, which is an option of the build.
+HELPER_PREFIX = os.environ.get("LADYBIRD_HELPER_PREFIX", "ladybird-")
+
 
 class LocalHTTPServer(http.server.ThreadingHTTPServer):
     # HTTPServer names itself after a reverse DNS lookup of its address, which takes 35 seconds on the macOS runners.

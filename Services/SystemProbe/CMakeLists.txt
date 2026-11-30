@@ -36,5 +36,5 @@ if (WIN32)
     ladybird_windows_bin(SystemProbe CONSOLE)
 endif()
 
-set_target_properties(SystemProbe PROPERTIES OUTPUT_NAME ladybird-probe)
+set_target_properties(SystemProbe PROPERTIES OUTPUT_NAME ${LADYBIRD_HELPER_PREFIX}probe)
 ladybird_sign_helper_process(SystemProbe)

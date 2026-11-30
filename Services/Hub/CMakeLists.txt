@@ -37,6 +37,6 @@ if (WIN32)
     target_link_libraries(Hub PRIVATE LibSandbox)
 endif()
 
-set_target_properties(Hub PROPERTIES OUTPUT_NAME ladybird-hub)
+set_target_properties(Hub PROPERTIES OUTPUT_NAME ${LADYBIRD_HELPER_PREFIX}hub)
 # The Hub listens for the Bluetooth advert of a phone that is the authenticator of a passkey ceremony.
 ladybird_sign_helper_process(Hub ENTITLEMENTS com.apple.security.device.bluetooth)

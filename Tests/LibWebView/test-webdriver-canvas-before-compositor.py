@@ -79,16 +79,21 @@ def install_with_slow_probe(webdriver_binary, directory):
             entry_relative = relative / entry.name
             if entry_relative in copied_directories:
                 mirror(entry_relative)
-            elif relative in copied_directories and relative.name != "Contents" and entry.name.startswith("ladybird"):
+            elif (
+                relative in copied_directories
+                and relative.name != "Contents"
+                and entry.name.startswith(("ladybird", webdriver_helpers.HELPER_PREFIX))
+            ):
                 link_or_copy(entry, install / entry_relative)
             else:
                 (install / entry_relative).symlink_to(entry)
 
     mirror(Path("."))
 
-    probes = [path for directory in copied_directories for path in [install / directory / "ladybird-probe"]]
+    probe_name = f"{webdriver_helpers.HELPER_PREFIX}probe"
+    probes = [path for directory in copied_directories for path in [install / directory / probe_name]]
     probes = [path for path in probes if path.exists()]
-    assert probes, f"No ladybird-probe in {source_root}"
+    assert probes, f"No {probe_name} in {source_root}"
     for probe in probes:
         real_probe = source_root / probe.relative_to(install)
         probe.unlink()

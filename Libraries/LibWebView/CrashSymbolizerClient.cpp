@@ -8,6 +8,7 @@
 #include <AK/Hex.h>
 #include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
@@ -27,7 +28,7 @@ static constexpr size_t maximum_output_size = 256 * KiB;
 
 static ErrorOr<Core::Process> spawn_symbolizer(Core::Handle const& input, Core::Handle const& output)
 {
-    Core::ProcessSpawnOptions options { .name = "ladybird-symbolizer"sv };
+    Core::ProcessSpawnOptions options { .name = LADYBIRD_HELPER_PREFIX "symbolizer"sv };
     options.die_with_parent = true;
     options.new_process_group = true;
     // The symbolizer needs nothing of the environment but what every helper is given.

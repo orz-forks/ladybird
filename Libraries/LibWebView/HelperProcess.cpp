@@ -18,6 +18,7 @@
 #include <ImageDecoder/SandboxPolicy.h>
 #include <LibCore/ElapsedTimer.h>
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibGfx/Font/FontService.h>
@@ -204,7 +205,7 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
     auto const& browser_options = WebView::Application::browser_options();
 
     // A policy handed to the wrong helper would confine it as the other one.
-    VERIFY(server_name == ByteString::formatted("ladybird-{}", sandbox_policy.name));
+    VERIFY(server_name == ByteString::formatted(LADYBIRD_HELPER_PREFIX "{}", sandbox_policy.name));
 
     auto candidates = TRY(Application::the().helper_process_paths(server_name));
 
@@ -452,7 +453,7 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
     if (web_content_options.proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())
         arguments.append(ByteString::formatted("--proxy-autoconfig-url={}", *web_content_options.proxy_autoconfig_url));
 
-    auto client = TRY(launch_server_process<WebView::WebContentClient>("ladybird-render"sv, move(arguments), RendererSandbox::sandbox_policy(s_ladybird_resource_root), session.is_private(), session, initial_page_id, root_navigable_id));
+    auto client = TRY(launch_server_process<WebView::WebContentClient>(LADYBIRD_HELPER_PREFIX "render"sv, move(arguments), RendererSandbox::sandbox_policy(s_ladybird_resource_root), session.is_private(), session, initial_page_id, root_navigable_id));
     if (auto process = Application::process_manager().find_child(client->child_id()); process.has_value())
         process->set_container(session.container());
     TRY(connect_to_font_service(*client));
@@ -468,7 +469,7 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
 
 ErrorOr<NonnullRefPtr<ImageDecoderControlClient>> launch_image_decoder_process(u64 owner_child_id, IsPrivate is_private, Optional<Utf16String> const& site, Optional<String> const& container)
 {
-    return launch_server_process_for<ImageDecoderControlClient>(owner_child_id, is_private, "ladybird-image"sv, {}, ImageDecoder::sandbox_policy(), site, container);
+    return launch_server_process_for<ImageDecoderControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "image"sv, {}, ImageDecoder::sandbox_policy(), site, container);
 }
 
 ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::ChannelEnd<WebRTCClientServerEndpoint> const& helper_end)
@@ -494,7 +495,7 @@ ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::Channe
     }
 
     // NB: The renderer's sandbox does not let it spawn processes, so the Browser launches the helper.
-    TRY(launch_helper_process("ladybird-webrtc"sv, move(arguments), WebRTCClient::sandbox_policy(network_access), client.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
+    TRY(launch_helper_process(LADYBIRD_HELPER_PREFIX "webrtc"sv, move(arguments), WebRTCClient::sandbox_policy(network_access), client.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
         auto process = TRY(WebView::Process::spawn_with_startup_channel(ProcessType::WebRTCClient, options, capture_output, helper_end.handle()));
         process.set_owner_child_id(client.child_id());
         return process;
@@ -510,7 +511,7 @@ ErrorOr<NonnullRefPtr<AudioServerControlClient>> launch_audio_server_process(u64
     if (browser_options.headless_mode.has_value())
         arguments.append("--headless"sv);
 
-    return launch_server_process_for<AudioServerControlClient>(owner_child_id, is_private, "ladybird-audio"sv, arguments, AudioServer::sandbox_policy());
+    return launch_server_process_for<AudioServerControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "audio"sv, arguments, AudioServer::sandbox_policy());
 }
 
 static ErrorOr<NonnullRefPtr<CameraServerControlClient>> launch_camera_server_process(u64 owner_child_id, IsPrivate is_private)
@@ -521,7 +522,7 @@ static ErrorOr<NonnullRefPtr<CameraServerControlClient>> launch_camera_server_pr
     if (browser_options.headless_mode.has_value())
         arguments.append("--headless"sv);
 
-    return launch_server_process_for<CameraServerControlClient>(owner_child_id, is_private, "ladybird-camera"sv, arguments, CameraServer::sandbox_policy());
+    return launch_server_process_for<CameraServerControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "camera"sv, arguments, CameraServer::sandbox_policy());
 }
 
 // NB: Tests script the synthetic sources, which a server that captures the screen would take for misbehaviour.
@@ -536,14 +537,14 @@ ErrorOr<NonnullRefPtr<ScreenCaptureServerControlClient>> launch_screen_capture_s
     if (screen_capture_server_uses_synthetic_sources())
         arguments.append("--headless"sv);
 
-    return launch_server_process_for<ScreenCaptureServerControlClient>(owner_child_id, is_private, "ladybird-screen"sv, arguments, ScreenCaptureServer::sandbox_policy());
+    return launch_server_process_for<ScreenCaptureServerControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "screen"sv, arguments, ScreenCaptureServer::sandbox_policy());
 }
 
 ErrorOr<NonnullRefPtr<MediaClient::MediaServerControllerClient>> launch_media_server_process(u64 owner_child_id, IsPrivate is_private)
 {
     Vector<ByteString> arguments;
     arguments.append(ByteString::formatted("--platform-features={}", WebView::Application::the().platform_features_for(PlatformFeatures::FeatureProcess::MediaServer).to_byte_string()));
-    return launch_server_process_for<MediaClient::MediaServerControllerClient>(owner_child_id, is_private, "ladybird-media"sv, arguments, MediaServer::sandbox_policy());
+    return launch_server_process_for<MediaClient::MediaServerControllerClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "media"sv, arguments, MediaServer::sandbox_policy());
 }
 
 static NeverDestroyed<Vector<WeakPtr<VideoDecoderServerControlClient>>> s_video_decoder_servers;
@@ -589,7 +590,7 @@ ErrorOr<NonnullRefPtr<VideoDecoderServerControlClient>> launch_video_decoder_ser
     }
     arguments.append(ByteString::formatted("--platform-features={}", WebView::Application::the().platform_features_for(PlatformFeatures::FeatureProcess::VideoDecoderServer).to_byte_string()));
 
-    auto server = TRY(launch_server_process_for<VideoDecoderServerControlClient>(owner_child_id, is_private, "ladybird-video"sv, arguments, VideoDecoderServer::sandbox_policy()));
+    auto server = TRY(launch_server_process_for<VideoDecoderServerControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "video"sv, arguments, VideoDecoderServer::sandbox_policy()));
     s_launch_epochs_of_video_decoder_servers->set(server->child_id(), s_recent_video_decoder_server_losses->current_epoch());
     s_video_decoder_servers->remove_all_matching([](auto const& weak_server) { return !weak_server; });
     s_video_decoder_servers->append(server->make_weak_ptr<VideoDecoderServerControlClient>());
@@ -641,7 +642,7 @@ ErrorOr<NonnullRefPtr<WebView::CompositorClient>> launch_compositor_process(Byte
         arguments.append(builder.to_byte_string());
     }
 
-    auto client = TRY(launch_server_process<WebView::CompositorClient>("ladybird-gpu"sv, move(arguments), Compositor::sandbox_policy(s_ladybird_resource_root), IsPrivate::No));
+    auto client = TRY(launch_server_process<WebView::CompositorClient>(LADYBIRD_HELPER_PREFIX "gpu"sv, move(arguments), Compositor::sandbox_policy(s_ladybird_resource_root), IsPrivate::No));
     TRY(connect_to_font_service(*client));
     return client;
 }
@@ -742,7 +743,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     auto sandbox_policy = RequestServer::sandbox_policy(request_server_options.certificates, substituted_files, disk_cache_directory.map([](auto const& directory) -> StringView { return directory; }));
 
     RefPtr<Requests::RequestControlClient> client;
-    TRY(launch_helper_process("ladybird-net"sv, move(arguments), sandbox_policy, session.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<Process> {
+    TRY(launch_helper_process(LADYBIRD_HELPER_PREFIX "net"sv, move(arguments), sandbox_policy, session.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<Process> {
         auto [process, new_client] = TRY(Process::spawn<Requests::RequestControlClient>(ProcessType::RequestServer, options, capture_output));
         if (site.has_value())
             process.set_site_url(URL::Parser::basic_parse(*site));

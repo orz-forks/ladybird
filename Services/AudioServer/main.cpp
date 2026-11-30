@@ -14,6 +14,7 @@
 #include <LibCore/CrashHandler.h>
 #include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/InheritedHandles.h>
 #include <LibCore/Platform/TaskRole.h>
 #include <LibCore/Platform/ThreadQoS.h>
@@ -50,7 +51,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     args_parser.add_option(is_headless, "Discard the mixed output instead of playing it", "headless");
     args_parser.parse(arguments);
 
-    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, "ladybird-audio"sv));
+    auto stats_log = TRY(Core::StatsLog::create(stats_log_directory, LADYBIRD_HELPER_PREFIX "audio"sv));
 
 #if defined(AK_OS_WINDOWS)
     if (auto crash_report = Core::take_inherited_handle("crash-report"sv); !crash_report.is_error()) {
