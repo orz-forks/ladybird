@@ -1,4 +1,8 @@
 set(FONTS
+    AlbertSans-Medium.ttf
+    AlbertSans-Regular.ttf
+    AlbertSans-SemiBold.ttf
+    JetBrainsMono-Regular.ttf
     NotoEmoji.ttf
     SerenitySans-Regular.ttf
 )
