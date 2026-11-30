@@ -32,8 +32,8 @@ ErrorOr<String> load_error_page(URL::URL const& url, StringView error_message, M
         failed_host = ByteString::formatted("{}:{}", failed_host, *url.port());
     generator.set("failed_host", escape_html_entities(failed_host));
     generator.set("page_class", is_certificate_error ? "certificate-error"sv : "network-error"sv);
-    generator.set("action_label", is_certificate_error ? "Go back"sv : "Try again"sv);
-    // NB: The engine handles a click on the "Go back" button.
+    generator.set("action_label", is_certificate_error ? "Go Back"sv : "Try Again"sv);
+    // NB: The engine handles a click on the "Go Back" button.
     generator.set("action_id", is_certificate_error ? "go-back"sv : "try-again"sv);
     generator.set("action_handler", is_certificate_error ? ""sv : "location.href = this.dataset.url"sv);
     generator.set("heading", is_certificate_error ? "Can’t connect securely to"sv : "Can’t reach"sv);
