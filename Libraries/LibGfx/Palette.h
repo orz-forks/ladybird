@@ -10,6 +10,7 @@
 
 #include <AK/Forward.h>
 #include <AK/Noncopyable.h>
+#include <AK/Optional.h>
 #include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
 #include <LibGfx/SystemTheme.h>
@@ -35,6 +36,14 @@ public:
     {
         VERIFY((int)role < (int)FlagRole::__Count);
         return theme().flag[(int)role];
+    }
+
+    Optional<Color> css_system_color(CSSSystemColor color, bool dark) const
+    {
+        VERIFY((int)color < (int)CSSSystemColor::__Count);
+        if (!theme().has_css_system_color[(int)color])
+            return {};
+        return Color::from_bgra(theme().css_system_color[dark ? 1 : 0][(int)color]);
     }
 
     SystemTheme const& theme() const { return *m_theme_buffer.data<SystemTheme>(); }
@@ -93,9 +102,13 @@ public:
 
     Color color(ColorRole role) const { return m_impl->color(role); }
     bool flag(FlagRole role) const { return m_impl->flag(role); }
+    // Empty when the theme does not give this one.
+    Optional<Color> css_system_color(CSSSystemColor color, bool dark) const { return m_impl->css_system_color(color, dark); }
 
     void set_color(ColorRole, Color);
     void set_flag(FlagRole, bool);
+    // Empty light and dark colors make the theme give none.
+    void set_css_system_color(CSSSystemColor, Optional<Color> light, Optional<Color> dark);
 
     SystemTheme const& theme() const { return m_impl->theme(); }
 
