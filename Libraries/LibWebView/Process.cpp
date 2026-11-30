@@ -9,6 +9,7 @@
 #include <AK/ScopeGuard.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/Socket.h>
 #include <LibCore/StandardPaths.h>
@@ -183,7 +184,7 @@ static void watch_with_process_reaper(pid_t pid)
 
     if (!s_tried_to_start_process_reaper) {
         s_tried_to_start_process_reaper = true;
-        auto candidate_paths = get_paths_for_helper_process("ladybird-reaper"sv);
+        auto candidate_paths = get_paths_for_helper_process(LADYBIRD_HELPER_PREFIX "reaper"sv);
         if (!candidate_paths.is_error()) {
             for (auto const& path : candidate_paths.value()) {
                 if (!FileSystem::exists(path))

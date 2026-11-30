@@ -135,9 +135,10 @@ if (NOT LADYBIRD_VERSION STREQUAL "")
 endif()
 string(JOIN " " browser_product_name "Ladybird" ${browser_release_stage})
 configure_file(BrowserVersion.h.in BrowserVersion.h @ONLY)
+configure_file(HelperProcessNames.h.in HelperProcessNames.h @ONLY)
 if (ENABLE_INSTALL_HEADERS)
-    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/BrowserVersion.h" COMPONENT Lagom_Development
-        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/LibCore")
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/BrowserVersion.h" "${CMAKE_CURRENT_BINARY_DIR}/HelperProcessNames.h"
+        COMPONENT Lagom_Development DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/LibCore")
 endif()
 
 if (${CMAKE_SYSTEM_NAME} MATCHES "NetBSD")

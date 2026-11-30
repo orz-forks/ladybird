@@ -70,9 +70,10 @@ bool CrashReportStore::is_saved_report_name(StringView name)
         if (has_process_name(process_name_from_type(type)))
             return true;
     }
-    // NB: Reports saved before the processes were named after their executables may hold private data too, so they
-    //     are listed, pruned and removed like any other.
-    for (auto process_name : { "Browser"sv, "WebContent"sv, "RequestServer"sv, "ImageDecoder"sv, "MediaServer"sv, "AudioServer"sv, "VideoDecoderServer"sv, "Compositor"sv, "WebRTCClient"sv }) {
+    // NB: Reports saved before the processes were named after their executables, or by a build with the default helper
+    //     prefix, may hold private data too, so they are listed, pruned and removed like any other.
+    for (auto process_name : { "Browser"sv, "WebContent"sv, "RequestServer"sv, "ImageDecoder"sv, "MediaServer"sv, "AudioServer"sv, "VideoDecoderServer"sv, "Compositor"sv, "WebRTCClient"sv,
+             "ladybird-render"sv, "ladybird-net"sv, "ladybird-image"sv, "ladybird-media"sv, "ladybird-audio"sv, "ladybird-video"sv, "ladybird-gpu"sv, "ladybird-webrtc"sv }) {
         if (has_process_name(process_name))
             return true;
     }

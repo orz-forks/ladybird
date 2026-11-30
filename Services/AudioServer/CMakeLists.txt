@@ -66,5 +66,5 @@ if (WIN32)
     ladybird_windows_bin(AudioServer CONSOLE)
 endif()
 
-set_target_properties(AudioServer PROPERTIES OUTPUT_NAME ladybird-audio)
+set_target_properties(AudioServer PROPERTIES OUTPUT_NAME ${LADYBIRD_HELPER_PREFIX}audio)
 ladybird_sign_helper_process(AudioServer)

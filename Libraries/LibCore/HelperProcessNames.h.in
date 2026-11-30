@@ -1,0 +1,11 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+// NB: A string literal, so that a helper's name is the literal next to it, such as LADYBIRD_HELPER_PREFIX "render"sv.
+//     The prefix is a build option, LADYBIRD_HELPER_PREFIX, and the executables are named with it too.
+#define LADYBIRD_HELPER_PREFIX "@LADYBIRD_HELPER_PREFIX@"

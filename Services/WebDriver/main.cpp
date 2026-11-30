@@ -10,6 +10,7 @@
 #include <LibCore/ArgsParser.h>
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/StatsLog.h>
@@ -126,7 +127,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     args_parser.add_option(expose_internals_object, "Expose internals object", "expose-internals-object");
     args_parser.add_option(force_cpu_painting, "Launch browser with GPU painting disabled", "force-cpu-painting");
     args_parser.add_option(disable_sandbox, "Launch browser with helper process sandboxing disabled", "disable-sandbox");
-    args_parser.add_option(debug_process, "Wait for a debugger to attach to the given process name (ladybird-render, ladybird-net, etc.)", "debug-process", 0, "process-name");
+    args_parser.add_option(debug_process, "Wait for a debugger to attach to the given process name (" LADYBIRD_HELPER_PREFIX "render, " LADYBIRD_HELPER_PREFIX "net, etc.)", "debug-process", 0, "process-name");
     args_parser.add_option(headless, "Launch browser without a graphical interface", "headless");
     args_parser.add_option(default_time_zone, "Default time zone", "default-time-zone", 0, "time-zone-id");
     args_parser.add_option(profile_name, "Select or create a named browser profile", "profile", 0, "name");

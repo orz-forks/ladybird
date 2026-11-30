@@ -8,6 +8,7 @@
 #include <AK/Hex.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCrypto/Hash/Hash.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/CrashReportDiagnostics.h>
@@ -18,22 +19,23 @@ namespace WebView {
 
 static StringView plain_process_name(StringView process)
 {
-    // NB: Reports saved before the processes were named after their executables use the former names.
-    if (process == "ladybird-gpu"sv || process == "Compositor"sv)
+    // NB: Reports saved before the processes were named after their executables use the former names, and reports saved
+    //     by a build with the default helper prefix use the default ones.
+    if (process == LADYBIRD_HELPER_PREFIX "gpu"sv || process == "ladybird-gpu"sv || process == "Compositor"sv)
         return "Graphics process"sv;
-    if (process == "ladybird-render"sv || process == "WebContent"sv)
+    if (process == LADYBIRD_HELPER_PREFIX "render"sv || process == "ladybird-render"sv || process == "WebContent"sv)
         return "Page"sv;
-    if (process == "ladybird-net"sv || process == "RequestServer"sv)
+    if (process == LADYBIRD_HELPER_PREFIX "net"sv || process == "ladybird-net"sv || process == "RequestServer"sv)
         return "Network process"sv;
-    if (process == "ladybird-image"sv || process == "ImageDecoder"sv)
+    if (process == LADYBIRD_HELPER_PREFIX "image"sv || process == "ladybird-image"sv || process == "ImageDecoder"sv)
         return "Image decoder"sv;
-    if (process == "ladybird-media"sv || process == "MediaServer"sv)
+    if (process == LADYBIRD_HELPER_PREFIX "media"sv || process == "ladybird-media"sv || process == "MediaServer"sv)
         return "Media process"sv;
-    if (process == "ladybird-audio"sv || process == "AudioServer"sv)
+    if (process == LADYBIRD_HELPER_PREFIX "audio"sv || process == "ladybird-audio"sv || process == "AudioServer"sv)
         return "Audio process"sv;
-    if (process == "ladybird-video"sv || process == "VideoDecoderServer"sv)
+    if (process == LADYBIRD_HELPER_PREFIX "video"sv || process == "ladybird-video"sv || process == "VideoDecoderServer"sv)
         return "Video decoder"sv;
-    if (process == "ladybird-webrtc"sv || process == "WebRTCClient"sv)
+    if (process == LADYBIRD_HELPER_PREFIX "webrtc"sv || process == "ladybird-webrtc"sv || process == "WebRTCClient"sv)
         return "WebRTC process"sv;
     return "Ladybird"sv;
 }

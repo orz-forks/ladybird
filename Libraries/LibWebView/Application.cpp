@@ -20,6 +20,7 @@
 #include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/StatsLog.h>
 #include <LibCore/System.h>
@@ -458,7 +459,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     args_parser.add_option(file_scheme_urls_have_tuple_origins, "Treat file:// URLs as having tuple origins", "tuple-file-origins");
     args_parser.add_option(Core::ArgsParser::Option {
         .argument_mode = Core::ArgsParser::OptionArgumentMode::Required,
-        .help_string = "Wait for a debugger to attach to the given process name (ladybird-render, ladybird-net, etc.)",
+        .help_string = "Wait for a debugger to attach to the given process name (" LADYBIRD_HELPER_PREFIX "render, " LADYBIRD_HELPER_PREFIX "net, etc.)",
         .long_name = "debug-process",
         .value_name = "process-name",
         .accept_value = [&](StringView value) {
@@ -468,7 +469,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
             debug_processes.append(value);
             return true;
         } });
-    args_parser.add_option(profile_process, "Profile the given process name (ladybird-render, ladybird-net, etc.)", "profile-process", 0, "process-name");
+    args_parser.add_option(profile_process, "Profile the given process name (" LADYBIRD_HELPER_PREFIX "render, " LADYBIRD_HELPER_PREFIX "net, etc.)", "profile-process", 0, "process-name");
     args_parser.add_option(profile_tool, "Select the profiler to use: 'callgrind' (default) or 'cpu'", "profile-tool", 0, "tool");
     args_parser.add_option(profile_output, "Write CPU profiler output to the given path", "profile-output", 0, "path");
 #if defined(AK_OS_MACOS)
@@ -570,7 +571,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     for (auto& process_name : debug_processes) {
         auto type = process_type_from_name(process_name);
         if (!type.has_value()) {
-            warnln("Unknown process name '{}'. Processes are named after their executables, such as ladybird-render.", process_name);
+            warnln("Unknown process name '{}'. Processes are named after their executables, such as " LADYBIRD_HELPER_PREFIX "render.", process_name);
             return Error::from_string_literal("--debug-process was given an unknown process name");
         }
         debug_process_types.append(*type);
@@ -578,7 +579,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     if (profile_process.has_value()) {
         profile_process_type = process_type_from_name(*profile_process);
         if (!profile_process_type.has_value()) {
-            warnln("Unknown process name '{}'. Processes are named after their executables, such as ladybird-render.", *profile_process);
+            warnln("Unknown process name '{}'. Processes are named after their executables, such as " LADYBIRD_HELPER_PREFIX "render.", *profile_process);
             return Error::from_string_literal("--profile-process was given an unknown process name");
         }
     }

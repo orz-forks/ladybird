@@ -5,6 +5,7 @@
  */
 
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Notifier.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
@@ -24,11 +25,11 @@ static ErrorOr<Core::Process> spawn_probe(Optional<Gfx::GpuDeviceIdentity> const
         arguments.append(presentation_device->to_byte_string());
     }
 
-    Core::ProcessSpawnOptions options { .name = "ladybird-probe"sv };
+    Core::ProcessSpawnOptions options { .name = LADYBIRD_HELPER_PREFIX "probe"sv };
     options.arguments = arguments;
     options.file_actions.append(Core::FileAction::DupFd { .write_fd = output_fd, .fd = STDOUT_FILENO });
 
-    for (auto const& path : TRY(get_paths_for_helper_process("ladybird-probe"sv))) {
+    for (auto const& path : TRY(get_paths_for_helper_process(LADYBIRD_HELPER_PREFIX "probe"sv))) {
         if (!FileSystem::exists(path))
             continue;
         options.executable = path;

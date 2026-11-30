@@ -1,3 +1,7 @@
+# An embedder that installs the helpers beside programs of its own can name them after itself. The default names them
+# after the browser, such as ladybird-render.
+set(LADYBIRD_HELPER_PREFIX "ladybird-" CACHE STRING "Prefix of the helper processes' executable names")
+
 set(ladybird_helper_processes
     AudioServer
     Compositor

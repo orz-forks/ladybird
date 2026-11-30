@@ -10,6 +10,7 @@
 #include <LibCore/DirIterator.h>
 #include <LibCore/Directory.h>
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/StandardPaths.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TestCase.h>
@@ -52,7 +53,7 @@ static void write_file(StringView name, StringView contents, UnixDateTime modifi
 }
 
 // A name the store accepts: a UTC timestamp, a known process, and a six character suffix.
-static ByteString report_name(StringView timestamp, StringView process = "ladybird-render"sv)
+static ByteString report_name(StringView timestamp, StringView process = LADYBIRD_HELPER_PREFIX "render"sv)
 {
     return ByteString::formatted("{}-{}-abc123.txt", timestamp, process);
 }
@@ -78,7 +79,7 @@ TEST_CASE(a_stored_report_is_named_after_the_time_of_the_crash)
 
     auto crashed_at = UnixDateTime::from_seconds_since_epoch(1772000767);
     auto name = MUST(test_store().store_report(WebView::ProcessType::WebContent, "A report\n"sv, crashed_at));
-    EXPECT(name.starts_with("2026-02-25T06-26-07Z-ladybird-render-"sv));
+    EXPECT(name.starts_with("2026-02-25T06-26-07Z-" LADYBIRD_HELPER_PREFIX "render-"sv));
     EXPECT(name.ends_with(".txt"sv));
     EXPECT(WebView::CrashReportStore::is_saved_report_name(name));
 
@@ -94,14 +95,17 @@ TEST_CASE(unrelated_files_are_not_reports)
     EXPECT(!WebView::CrashReportStore::is_saved_report_name("2026-03-04X05-06-07Z-ladybird-render-abc123.txt"sv));
     EXPECT(!WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-Firefox-abc123.txt"sv));
     EXPECT(!WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-ladybird-render-abc123.log"sv));
-    EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-ladybird-render-abc123.txt"sv));
-    EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-ladybird-webrtc-abc123.txt"sv));
+    EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-" LADYBIRD_HELPER_PREFIX "render-abc123.txt"sv));
+    EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-" LADYBIRD_HELPER_PREFIX "webrtc-abc123.txt"sv));
 }
 
 TEST_CASE(reports_saved_under_former_process_names_are_still_reports)
 {
     EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-WebContent-abc123.txt"sv));
     EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-Browser-abc123.txt"sv));
+    // A build with another helper prefix still finds the reports that a build with the default one saved.
+    EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-ladybird-render-abc123.txt"sv));
+    EXPECT(WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-ladybird-webrtc-abc123.txt"sv));
     EXPECT(!WebView::CrashReportStore::is_saved_report_name("2026-03-04T05-06-07Z-WebContent-ab/c12.txt"sv));
 }
 

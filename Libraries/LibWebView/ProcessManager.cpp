@@ -8,6 +8,7 @@
 #include <AK/NumericLimits.h>
 #include <AK/String.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibIPC/Connection.h>
@@ -19,23 +20,23 @@ Optional<ProcessType> process_type_from_name(StringView name)
 {
     if (name == "ladybird"sv)
         return ProcessType::UI;
-    if (name == "ladybird-hub"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "hub"sv)
         return ProcessType::Hub;
-    if (name == "ladybird-gpu"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "gpu"sv)
         return ProcessType::Compositor;
-    if (name == "ladybird-render"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "render"sv)
         return ProcessType::WebContent;
-    if (name == "ladybird-net"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "net"sv)
         return ProcessType::RequestServer;
-    if (name == "ladybird-image"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "image"sv)
         return ProcessType::ImageDecoder;
-    if (name == "ladybird-media"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "media"sv)
         return ProcessType::MediaServer;
-    if (name == "ladybird-audio"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "audio"sv)
         return ProcessType::AudioServer;
-    if (name == "ladybird-video"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "video"sv)
         return ProcessType::VideoDecoderServer;
-    if (name == "ladybird-webrtc"sv)
+    if (name == LADYBIRD_HELPER_PREFIX "webrtc"sv)
         return ProcessType::WebRTCClient;
 
     return {};
@@ -51,23 +52,23 @@ StringView process_name_from_type(ProcessType type)
     case ProcessType::UI:
         return "ladybird"sv;
     case ProcessType::Hub:
-        return "ladybird-hub"sv;
+        return LADYBIRD_HELPER_PREFIX "hub"sv;
     case ProcessType::Compositor:
-        return "ladybird-gpu"sv;
+        return LADYBIRD_HELPER_PREFIX "gpu"sv;
     case ProcessType::WebContent:
-        return "ladybird-render"sv;
+        return LADYBIRD_HELPER_PREFIX "render"sv;
     case ProcessType::RequestServer:
-        return "ladybird-net"sv;
+        return LADYBIRD_HELPER_PREFIX "net"sv;
     case ProcessType::ImageDecoder:
-        return "ladybird-image"sv;
+        return LADYBIRD_HELPER_PREFIX "image"sv;
     case ProcessType::MediaServer:
-        return "ladybird-media"sv;
+        return LADYBIRD_HELPER_PREFIX "media"sv;
     case ProcessType::AudioServer:
-        return "ladybird-audio"sv;
+        return LADYBIRD_HELPER_PREFIX "audio"sv;
     case ProcessType::VideoDecoderServer:
-        return "ladybird-video"sv;
+        return LADYBIRD_HELPER_PREFIX "video"sv;
     case ProcessType::WebRTCClient:
-        return "ladybird-webrtc"sv;
+        return LADYBIRD_HELPER_PREFIX "webrtc"sv;
     }
     VERIFY_NOT_REACHED();
 }

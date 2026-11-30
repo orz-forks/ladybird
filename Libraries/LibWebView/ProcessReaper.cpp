@@ -5,6 +5,7 @@
  */
 
 #include <AK/ScopeGuard.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibWebView/ProcessReaper.h>
@@ -39,7 +40,7 @@ ErrorOr<NonnullOwnPtr<ProcessReaper>> ProcessReaper::start(ByteString const& exe
 
     Vector<ByteString> arguments;
     auto process = TRY(Core::Process::spawn({
-        .name = "ladybird-reaper"sv,
+        .name = LADYBIRD_HELPER_PREFIX "reaper"sv,
         .executable = executable_path,
         // The reaper has to outlive the Browser, so a Ctrl+C meant for the Browser must not end it first.
         .new_process_group = true,

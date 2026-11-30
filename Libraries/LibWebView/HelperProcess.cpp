@@ -11,6 +11,7 @@
 #include <AK/StringBuilder.h>
 #include <LibCore/ElapsedTimer.h>
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibSandbox/ConnectBroker.h>
@@ -404,7 +405,7 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
         arguments.append(server.value());
     }
 
-    auto client = TRY(launch_server_process<WebView::WebContentClient>("ladybird-render"sv, move(arguments), session.is_private(), session, initial_page_id, root_navigable_id));
+    auto client = TRY(launch_server_process<WebView::WebContentClient>(LADYBIRD_HELPER_PREFIX "render"sv, move(arguments), session.is_private(), session, initial_page_id, root_navigable_id));
     if (auto process = Application::process_manager().find_child(client->child_id()); process.has_value())
         process->set_container(session.container());
     TRY(connect_to_font_service(*client));
@@ -433,7 +434,7 @@ ErrorOr<NonnullRefPtr<ImageDecoderControlClient>> launch_image_decoder_process(u
         arguments.append(server.value());
     }
 
-    return launch_server_process_for<ImageDecoderControlClient>(owner_child_id, is_private, "ladybird-image"sv, move(arguments), site, container);
+    return launch_server_process_for<ImageDecoderControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "image"sv, move(arguments), site, container);
 }
 
 ErrorOr<IPC::TransportHandle> launch_webrtc_client_process(WebContentClient& client)
@@ -464,7 +465,7 @@ ErrorOr<IPC::TransportHandle> launch_webrtc_client_process(WebContentClient& cli
     // NB: The renderer's sandbox does not let it spawn processes, so the Browser launches the helper and hands its end
     //     of the transport over.
     OwnPtr<IPC::Transport> transport;
-    TRY(launch_helper_process("ladybird-webrtc"sv, move(arguments), client.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
+    TRY(launch_helper_process(LADYBIRD_HELPER_PREFIX "webrtc"sv, move(arguments), client.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
         auto [process, new_transport] = TRY(WebView::Process::spawn_with_transport(ProcessType::WebRTCClient, options, capture_output));
         process.set_owner_child_id(client.child_id());
         transport = move(new_transport);
@@ -488,7 +489,7 @@ ErrorOr<NonnullRefPtr<AudioServerControlClient>> launch_audio_server_process(u64
         arguments.append(server.value());
     }
 
-    return launch_server_process_for<AudioServerControlClient>(owner_child_id, is_private, "ladybird-audio"sv, arguments);
+    return launch_server_process_for<AudioServerControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "audio"sv, arguments);
 }
 
 ErrorOr<NonnullRefPtr<MediaClient::Client>> launch_media_server_process(u64 owner_child_id, IsPrivate is_private)
@@ -503,7 +504,7 @@ ErrorOr<NonnullRefPtr<MediaClient::Client>> launch_media_server_process(u64 owne
         arguments.append(server.value());
     }
 
-    return launch_server_process_for<MediaClient::Client>(owner_child_id, is_private, "ladybird-media"sv, arguments);
+    return launch_server_process_for<MediaClient::Client>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "media"sv, arguments);
 }
 
 static NeverDestroyed<Vector<WeakPtr<VideoDecoderServerControlClient>>> s_video_decoder_servers;
@@ -551,7 +552,7 @@ ErrorOr<NonnullRefPtr<VideoDecoderServerControlClient>> launch_video_decoder_ser
         arguments.append(server.value());
     }
 
-    auto server = TRY(launch_server_process_for<VideoDecoderServerControlClient>(owner_child_id, is_private, "ladybird-video"sv, arguments));
+    auto server = TRY(launch_server_process_for<VideoDecoderServerControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "video"sv, arguments));
     s_launch_epochs_of_video_decoder_servers->set(server->child_id(), s_recent_video_decoder_server_losses->current_epoch());
     s_video_decoder_servers->remove_all_matching([](auto const& weak_server) { return !weak_server; });
     s_video_decoder_servers->append(server->make_weak_ptr<VideoDecoderServerControlClient>());
@@ -606,7 +607,7 @@ ErrorOr<NonnullRefPtr<WebView::CompositorClient>> launch_compositor_process(Byte
         arguments.append(server.value());
     }
 
-    auto client = TRY(launch_server_process<WebView::CompositorClient>("ladybird-gpu"sv, move(arguments), IsPrivate::No));
+    auto client = TRY(launch_server_process<WebView::CompositorClient>(LADYBIRD_HELPER_PREFIX "gpu"sv, move(arguments), IsPrivate::No));
     TRY(connect_to_font_service(*client));
     return client;
 }
@@ -668,7 +669,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
         arguments.append("--test-mode"sv);
 
     RefPtr<Requests::RequestControlClient> client;
-    TRY(launch_helper_process("ladybird-net"sv, move(arguments), session.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<Process> {
+    TRY(launch_helper_process(LADYBIRD_HELPER_PREFIX "net"sv, move(arguments), session.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<Process> {
         auto [process, new_client] = TRY(Process::spawn<Requests::RequestControlClient>(ProcessType::RequestServer, options, capture_output));
         if (site.has_value())
             process.set_site_url(URL::Parser::basic_parse(*site));
