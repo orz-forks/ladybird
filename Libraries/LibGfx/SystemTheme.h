@@ -57,6 +57,36 @@ namespace Gfx {
 #define ENUMERATE_FLAG_ROLES(C) \
     C(IsDark)
 
+// The CSS system colors a theme can give pages, and the colors of the browser's own pages (-libweb-ui-*). The deprecated
+// system colors are aliases of these.
+#define ENUMERATE_CSS_SYSTEM_COLORS(C) \
+    C(Canvas)                          \
+    C(CanvasText)                      \
+    C(LinkText)                        \
+    C(VisitedText)                     \
+    C(ActiveText)                      \
+    C(Mark)                            \
+    C(MarkText)                        \
+    C(ButtonFace)                      \
+    C(ButtonText)                      \
+    C(ButtonBorder)                    \
+    C(Field)                           \
+    C(FieldText)                       \
+    C(GrayText)                        \
+    C(AccentColor)                     \
+    C(AccentColorText)                 \
+    C(SelectedItem)                    \
+    C(SelectedItemText)                \
+    C(Highlight)                       \
+    C(HighlightText)                   \
+    C(InactiveHighlight)               \
+    C(UIPage)                          \
+    C(UIText)                          \
+    C(UIMuted)                         \
+    C(UIAlert)                         \
+    C(UIPrimary)                       \
+    C(UIPrimaryText)
+
 enum class ColorRole {
     NoRole,
 
@@ -82,9 +112,22 @@ enum class FlagRole {
         __Count,
 };
 
+enum class CSSSystemColor {
+#undef __ENUMERATE_CSS_SYSTEM_COLOR
+#define __ENUMERATE_CSS_SYSTEM_COLOR(color) color,
+    ENUMERATE_CSS_SYSTEM_COLORS(__ENUMERATE_CSS_SYSTEM_COLOR)
+#undef __ENUMERATE_CSS_SYSTEM_COLOR
+
+        __Count,
+};
+
 struct SystemTheme {
     BGRA8888 color[(int)ColorRole::__Count];
     bool flag[(int)FlagRole::__Count];
+    // Whether the theme gives each one; the others are the engine's own.
+    bool has_css_system_color[(int)CSSSystemColor::__Count];
+    // [0] for a light used color scheme, [1] for a dark one.
+    BGRA8888 css_system_color[2][(int)CSSSystemColor::__Count];
 };
 
 ErrorOr<Core::AnonymousBuffer> load_system_theme(Core::ConfigFile const&);

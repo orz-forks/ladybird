@@ -48,4 +48,15 @@ void Palette::set_flag(FlagRole role, bool value)
     theme.flag[(int)role] = value;
 }
 
+void Palette::set_css_system_color(CSSSystemColor color, Optional<Color> light, Optional<Color> dark)
+{
+    VERIFY(light.has_value() == dark.has_value());
+    if (m_impl->ref_count() != 1)
+        m_impl = m_impl->clone();
+    auto& theme = const_cast<SystemTheme&>(impl().theme());
+    theme.has_css_system_color[(int)color] = light.has_value();
+    theme.css_system_color[0][(int)color] = light.value_or(Color::Transparent).value();
+    theme.css_system_color[1][(int)color] = dark.value_or(Color::Transparent).value();
+}
+
 }
