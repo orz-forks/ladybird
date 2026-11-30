@@ -201,6 +201,21 @@ void colors_the_theme_withholds_are_ladybirds(WebView::HeadlessWebView& view)
         expect_value(view, background_of(block.id), css(ladybirds(block)));
 }
 
+// A family that is there sets text in other widths than the generic family it falls back to.
+void the_bundled_fonts_are_there(WebView::HeadlessWebView& view)
+{
+    load(view, URL::Parser::basic_parse("data:text/html,<!DOCTYPE html><title>Fonts</title>"sv).release_value());
+    auto differs = [&](StringView family, StringView generic) {
+        return ByteString::formatted(
+            "(() => {{ const context = document.createElement('canvas').getContext('2d'); "
+            "const width = font => {{ context.font = font; return context.measureText('Wanted 0123 illumination').width; }}; "
+            "return width('20px \"{}\", {}') !== width('20px {}'); }})()",
+            family, generic, generic);
+    };
+    expect_value(view, differs("Albert Sans"sv, "monospace"sv), "true"sv);
+    expect_value(view, differs("JetBrains Mono"sv, "serif"sv), "true"sv);
+}
+
 }
 
 TEST_CASE(system_color_theme_reaches_pages)
@@ -213,4 +228,5 @@ TEST_CASE(system_color_theme_reaches_pages)
 
     pages_get_the_themes_colors(*view);
     colors_the_theme_withholds_are_ladybirds(*view);
+    the_bundled_fonts_are_there(*view);
 }
