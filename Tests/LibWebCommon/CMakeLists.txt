@@ -15,8 +15,12 @@ set(TEST_SOURCES
     TestStorageEndpoint.cpp
     TestStorageKey.cpp
     TestStrings.cpp
+    TestSystemColor.cpp
     TestWebDriverInputResponse.cpp
 )
 
 target_sources(TestLibWebCommon PRIVATE ${TEST_SOURCES})
-target_link_libraries(TestLibWebCommon PRIVATE LibHTTP LibIPC LibThreading LibURL LibWebCommon)
+target_link_libraries(TestLibWebCommon PRIVATE LibGfx LibHTTP LibIPC LibThreading LibURL LibWebCommon)
+
+# The cases of one file, on their own: parasol-ladybird ctest runs them by these names.
+add_test(NAME TestSystemColor COMMAND TestLibWebCommon "system_color*")
