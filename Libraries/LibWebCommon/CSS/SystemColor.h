@@ -7,11 +7,17 @@
 #pragma once
 
 #include <LibGfx/Color.h>
+#include <LibGfx/Forward.h>
 #include <LibWebCommon/CSS/PreferredColorScheme.h>
 #include <LibWebCommon/Export.h>
 
 // https://www.w3.org/TR/css-color-4/#css-system-colors
 namespace Web::CSS::SystemColor {
+
+// Makes the colors the theme gives the ones the functions here return in this process. The others, and all of them
+// for a theme that gives none, are Ladybird's own. With PreferredColorScheme::Auto, the theme's colors are those of
+// its own darkness.
+WEBCOMMON_API void use_system_theme(Gfx::Palette const&);
 
 WEBCOMMON_API Color accent_color(PreferredColorScheme);
 WEBCOMMON_API Color canvas(PreferredColorScheme);
@@ -21,5 +27,8 @@ WEBCOMMON_API Color transform_selection_background_color(Color, PreferredColorSc
 WEBCOMMON_API Color inactive_highlight(PreferredColorScheme);
 WEBCOMMON_API Color mark(PreferredColorScheme);
 WEBCOMMON_API Color mark_text(PreferredColorScheme);
+
+// The page color of the browser's own pages, -libweb-ui-page: canvas() unless the system theme gives one.
+WEBCOMMON_API Color ui_page(PreferredColorScheme);
 
 }

@@ -4,18 +4,52 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Atomic.h>
+#include <LibGfx/Palette.h>
 #include <LibWebCommon/CSS/SystemColor.h>
 
 namespace Web::CSS::SystemColor {
 
-Color accent_color(PreferredColorScheme)
+static constexpr size_t css_system_color_count = to_underlying(Gfx::CSSSystemColor::__Count);
+static constexpr u64 given_by_theme = 1ull << 32;
+
+// NB: Painting reads these on other threads than the one a new theme arrives on. Each entry is one atomic, the color
+//     in its low 32 bits and given_by_theme above them, so that no reader sees a color without its flag.
+static Atomic<u64> s_theme_colors[2][css_system_color_count];
+static Atomic<bool> s_theme_is_dark { false };
+
+void use_system_theme(Gfx::Palette const& palette)
 {
+    for (size_t index = 0; index < css_system_color_count; ++index) {
+        for (size_t dark = 0; dark < 2; ++dark) {
+            auto color = palette.css_system_color(static_cast<Gfx::CSSSystemColor>(index), dark == 1);
+            s_theme_colors[dark][index].store(color.has_value() ? given_by_theme | color->value() : 0);
+        }
+    }
+    s_theme_is_dark.store(palette.is_dark());
+}
+
+static Optional<Color> from_theme(Gfx::CSSSystemColor color, PreferredColorScheme scheme)
+{
+    auto dark = scheme == PreferredColorScheme::Dark || (scheme == PreferredColorScheme::Auto && s_theme_is_dark.load());
+    auto entry = s_theme_colors[dark ? 1 : 0][to_underlying(color)].load();
+    if (!(entry & given_by_theme))
+        return {};
+    return Color::from_bgra(static_cast<u32>(entry));
+}
+
+Color accent_color(PreferredColorScheme scheme)
+{
+    if (auto color = from_theme(Gfx::CSSSystemColor::AccentColor, scheme); color.has_value())
+        return *color;
     return Color(61, 174, 233);
 }
 
 // NB: The dark canvas is the page color of Ladybird's own pages, --page in ladybird.css.
 Color canvas(PreferredColorScheme scheme)
 {
+    if (auto color = from_theme(Gfx::CSSSystemColor::Canvas, scheme); color.has_value())
+        return *color;
     if (scheme == PreferredColorScheme::Dark) {
         return Color(28, 28, 30);
     }
@@ -24,6 +58,8 @@ Color canvas(PreferredColorScheme scheme)
 
 Color canvas_text(PreferredColorScheme scheme)
 {
+    if (auto color = from_theme(Gfx::CSSSystemColor::CanvasText, scheme); color.has_value())
+        return *color;
     if (scheme == PreferredColorScheme::Dark) {
         return Color(255, 255, 255);
     }
@@ -70,19 +106,32 @@ Color transform_selection_background_color(Color color, PreferredColorScheme sch
 
 Color inactive_highlight(PreferredColorScheme scheme)
 {
+    if (auto color = from_theme(Gfx::CSSSystemColor::InactiveHighlight, scheme); color.has_value())
+        return *color;
     if (scheme == PreferredColorScheme::Dark)
         return Color(0x60, 0x60, 0x60);
     return Color(0xd4, 0xd4, 0xd4);
 }
 
-Color mark(PreferredColorScheme)
+Color mark(PreferredColorScheme scheme)
 {
+    if (auto color = from_theme(Gfx::CSSSystemColor::Mark, scheme); color.has_value())
+        return *color;
     return Color(255, 255, 0);
 }
 
-Color mark_text(PreferredColorScheme)
+Color mark_text(PreferredColorScheme scheme)
 {
+    if (auto color = from_theme(Gfx::CSSSystemColor::MarkText, scheme); color.has_value())
+        return *color;
     return Color(0, 0, 0);
+}
+
+Color ui_page(PreferredColorScheme scheme)
+{
+    if (auto color = from_theme(Gfx::CSSSystemColor::UIPage, scheme); color.has_value())
+        return *color;
+    return canvas(scheme);
 }
 
 }
