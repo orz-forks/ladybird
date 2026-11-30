@@ -3733,10 +3733,12 @@ void ViewImplementation::did_change_background_color(Badge<WebContentPage>, Gfx:
     set_page_background_color(color);
 }
 
+// NB: The browser's own page color, not Canvas: a page that has not painted yet may be the new tab page, which a theme
+//     may give a color of its own while other pages keep the engine's Canvas.
 void ViewImplementation::set_page_background_color_to_system_canvas(bool dark)
 {
     auto color_scheme = dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light;
-    m_system_canvas_background_color = Web::CSS::SystemColor::canvas(color_scheme);
+    m_system_canvas_background_color = Web::CSS::SystemColor::ui_page(color_scheme);
     set_page_background_color(preferred_canvas_background_color());
 }
 
@@ -3750,9 +3752,9 @@ void ViewImplementation::set_page_background_color(Gfx::Color color)
 Gfx::Color ViewImplementation::preferred_canvas_background_color() const
 {
     if (m_preferred_color_scheme == Web::CSS::PreferredColorScheme::Dark)
-        return Web::CSS::SystemColor::canvas(Web::CSS::PreferredColorScheme::Dark);
+        return Web::CSS::SystemColor::ui_page(Web::CSS::PreferredColorScheme::Dark);
     if (m_preferred_color_scheme == Web::CSS::PreferredColorScheme::Light)
-        return Web::CSS::SystemColor::canvas(Web::CSS::PreferredColorScheme::Light);
+        return Web::CSS::SystemColor::ui_page(Web::CSS::PreferredColorScheme::Light);
     return m_system_canvas_background_color;
 }
 

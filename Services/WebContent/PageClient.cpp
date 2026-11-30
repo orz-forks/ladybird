@@ -36,6 +36,7 @@
 #include <LibWeb/CSS/StyleSheetIdentifier.h>
 #include <LibWeb/CSS/StyleSheetImport.h>
 #include <LibWeb/CSS/StyleSheetState.h>
+#include <LibWeb/CSS/SystemThemeColors.h>
 #include <LibWeb/Compositor/CompositorHost.h>
 #include <LibWeb/ContentSecurityPolicy/BlockingAlgorithms.h>
 #include <LibWeb/DOM/CharacterData.h>
@@ -501,6 +502,8 @@ Gfx::Palette PageClient::palette() const
 void PageClient::set_palette_impl(Gfx::PaletteImpl& impl)
 {
     m_palette_impl = impl;
+    // NB: The CSS system colors are the process's, not the page's: every page of a view gets the same theme.
+    Web::CSS::use_system_theme_colors(palette());
     page().invalidate_style_for_preference_change();
     // NB: Painting reads the palette's selection colors, which no style depends on.
     for (auto const& navigable : page().hosted_navigables()) {

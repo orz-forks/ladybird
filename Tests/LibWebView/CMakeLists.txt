@@ -191,6 +191,7 @@ if (NOT WIN32)
         TestShadowTreeTooltipsAndLinks.cpp
         TestSharedWorkerHost.cpp
         TestSpareWebContentProcess.cpp
+        TestSystemColorTheme.cpp
         TestTitleElementChanges.cpp
         TestUserActivation.cpp
         TestViewSource.cpp
@@ -271,6 +272,8 @@ add_test(NAME TestAppSettings COMMAND TestLibWebView "app_settings_*" WORKING_DI
 if (NOT WIN32)
     add_test(NAME TestAppWebView COMMAND TestLibWebView "app_web_view*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(TestAppWebView PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
+    add_test(NAME TestSystemColorTheme COMMAND TestLibWebView "system_color_theme*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(TestSystemColorTheme PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
 endif()
 
 if (BUILD_TESTING AND NOT WIN32)

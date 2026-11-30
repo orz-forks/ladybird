@@ -59,6 +59,8 @@ public:
     using ViewImplementation::set_page_background_color_to_system_canvas;
 
 private:
+    void use_system_theme_colors() const;
+
     // ^WebView::ViewImplementation
     virtual void prepare_page_for_navigable(WebView::WebContentPage&) override;
     virtual Core::AnonymousBuffer system_theme() override { return m_system_theme; }

@@ -7,6 +7,8 @@
 #include <Hub/Application.h>
 #include <Hub/ConnectionFromUI.h>
 #include <Hub/View.h>
+#include <LibGfx/Palette.h>
+#include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebView/PageTranslation.h>
 
 namespace Hub {
@@ -120,7 +122,15 @@ View::View(InitialState initial_state)
         if (auto owner_view = find_view_by_id(*initial_state.owner_view_id); owner_view.has_value())
             set_owner_view(*owner_view);
     }
+    use_system_theme_colors();
     set_page_background_color_to_system_canvas(m_websites_prefer_dark);
+}
+
+// NB: The Hub draws no page, but the color it reports before a page paints is the system theme's.
+void View::use_system_theme_colors() const
+{
+    if (m_system_theme.is_valid())
+        Web::CSS::SystemColor::use_system_theme(Gfx::Palette(Gfx::PaletteImpl::create_with_anonymous_buffer(m_system_theme)));
 }
 
 void View::initialize(Optional<WebView::CanonicalTraversable&> traversable)
@@ -162,6 +172,7 @@ void View::set_viewport(Web::DevicePixelSize size, double device_pixel_ratio)
 void View::set_system_theme(Core::AnonymousBuffer theme)
 {
     m_system_theme = move(theme);
+    use_system_theme_colors();
     update_system_theme(m_system_theme);
 }
 
