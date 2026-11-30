@@ -119,6 +119,10 @@ pub(crate) struct RecordingInputs {
     pub find_in_page_current_match_scale: f32,
     pub mark_color: Color,
     pub mark_text_color: Color,
+    /// The version of the system theme that the host resolved the colors here against. A theme can arrive while the
+    /// recording runs, and a clock lane records again with the inputs of the last recording, so a recording that asked
+    /// for the version itself could name a newer theme than its colors are of.
+    pub system_theme_version: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

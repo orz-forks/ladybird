@@ -2035,7 +2035,7 @@ pub(in crate::css::style) struct GroupCache {
 
 /// What an element's groups are built from beside their values, but for the color they resolve
 /// `currentcolor` against, which only some read.
-pub(in crate::css::style) type GroupInputs = [u64; 17];
+pub(in crate::css::style) type GroupInputs = [u64; 18];
 
 struct GroupCacheEntry {
     group: usize,
@@ -2194,6 +2194,8 @@ impl GroupCache {
         let facts = values.facts();
         let inputs = [
             u64::from(scheme),
+            // The inherited UI group holds the system accent color for `accent-color: auto`.
+            crate::css::color_resolution::system_theme_version(),
             u64::from(facts.display_before_box_type_transformation())
                 | (u64::from(facts.native_appearance_disabled()) << u32::BITS)
                 | (u64::from(facts.user_agent_margin_sides()) << (u32::BITS + 1)),

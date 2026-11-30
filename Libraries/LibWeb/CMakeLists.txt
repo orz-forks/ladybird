@@ -73,6 +73,7 @@ set(SOURCES
     CSS/StyleValues/StyleValue.cpp
     CSS/Supports.cpp
     CSS/SyntaxHighlighter/SyntaxHighlighter.cpp
+    CSS/SystemThemeColors.cpp
     CSS/URL.cpp
     CSS/UpdateStyle.cpp
     DOM/AbortController.cpp

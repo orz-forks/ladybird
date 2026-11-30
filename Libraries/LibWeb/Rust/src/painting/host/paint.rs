@@ -234,6 +234,7 @@ impl FfiRecordingInputs {
             find_in_page_current_match_scale: self.find_in_page_current_match_scale,
             mark_color: self.mark_color,
             mark_text_color: self.mark_text_color,
+            system_theme_version: crate::css::color_resolution::system_theme_version(),
         })
     }
 }

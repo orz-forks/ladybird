@@ -41,13 +41,14 @@ pub(crate) struct ProcessStyle {
 
 /// What a document's initial values compute from, which documents agreeing on it share the groups
 /// of: the lengths its initial values snap by and its initial font's metrics and sizes, and the
-/// color scheme the initial color resolves against.
+/// color scheme and system theme the initial color resolves against.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct InitialGroupsInputs {
     device_pixels_per_css_pixel: u64,
     initial_font_size_raw: i32,
     default_font_size_raw: i32,
     effective_color_scheme: u8,
+    system_theme_version: u64,
 }
 
 impl InitialGroupsInputs {
@@ -63,6 +64,7 @@ impl InitialGroupsInputs {
                     &inputs.document_supported_scheme_codes[..usize::from(inputs.document_supported_scheme_count)]
                 }),
             ),
+            system_theme_version: crate::css::color_resolution::system_theme_version(),
         }
     }
 }

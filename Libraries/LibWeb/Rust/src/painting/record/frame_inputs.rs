@@ -29,6 +29,9 @@ pub(crate) struct FrameInputs {
     pub(crate) has_non_viewport_wheel_scroll_target_candidate: bool,
     // The default selection colors come from the system palette, which changes with the system's highlight color.
     pub(crate) selection_colors: SelectionColors,
+    // The producers of form controls, automatic outlines and marks read system colors, which another system theme moves
+    // without a change to the style of any box.
+    system_theme_version: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -63,6 +66,7 @@ impl FrameInputs {
                 inactive_dark: inputs.inactive_selection_background_dark,
                 palette_is_dark: inputs.palette_is_dark,
             },
+            system_theme_version: inputs.system_theme_version,
         }
     }
 
