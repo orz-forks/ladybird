@@ -27,7 +27,9 @@ use std::ffi::c_void;
 
 use crate::css::animated_overlay::AnimatedOverlay;
 use crate::css::calc::{resolve_calculated_flex_without_context, resolve_calculated_integer_without_context};
-use crate::css::color_resolution::{ColorResolutionInput, PREFERRED_COLOR_SCHEME_DARK, Rgba, accent_color, to_color};
+use crate::css::color_resolution::{
+    ColorResolutionInput, PREFERRED_COLOR_SCHEME_DARK, Rgba, system_accent_color, to_color,
+};
 use crate::css::computed_value_types::{
     AnchorValues, AnimationValues, BackgroundValues, BorderValues, ComputedClipEdge, ComputedColorOrAuto,
     ComputedCursor, ComputedFilter, ComputedFilterOperation, ComputedGridArea, ComputedGridPlacement,
@@ -407,7 +409,7 @@ fn resolved_color(input: &ColorResolutionInput, property: u16, data: &StyleValue
     if let StyleValueData::Keyword { keyword: code } = data {
         // An auto accent-color is the system accent color for the used scheme.
         if property == property_id::ACCENT_COLOR && *code == keyword::AUTO {
-            return Some(packed_color(accent_color(
+            return Some(packed_color(system_accent_color(
                 input.scheme == Some(PREFERRED_COLOR_SCHEME_DARK),
             )));
         }
@@ -2402,7 +2404,7 @@ fn build_inherited_ui_group(
     let caret_color = color_or_auto(property_id::CARET_COLOR, StyleColor::CURRENT_COLOR);
     let accent_color = color_or_auto(
         property_id::ACCENT_COLOR,
-        StyleColor::rgba(packed_color(accent_color(
+        StyleColor::rgba(packed_color(system_accent_color(
             input.scheme == Some(PREFERRED_COLOR_SCHEME_DARK),
         ))),
     );

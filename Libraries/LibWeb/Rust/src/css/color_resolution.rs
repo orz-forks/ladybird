@@ -34,6 +34,7 @@ use crate::css::style_value::{
     ColorBase, CssString, RetainedStyleValueData, RetainedStyleValueDataList, StyleValueData, is_none_keyword,
     value_depends_on_current_color,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Mirrors Gfx::Color: 8-bit unpremultiplied sRGB with alpha 255 meaning fully opaque.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -523,7 +524,7 @@ const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
     Rgba { r, g, b, a: 255 }
 }
 
-pub(crate) fn accent_color(_dark: bool) -> Rgba {
+fn accent_color(_dark: bool) -> Rgba {
     rgb(61, 174, 233)
 }
 
@@ -602,20 +603,126 @@ fn visited_text(dark: bool) -> Rgba {
     if dark { rgb(156, 113, 212) } else { rgb(85, 26, 139) }
 }
 
+/// Gfx::CSSSystemColor: the system colors a system theme can give, and the colors of the browser's own pages.
+pub(crate) mod css_system_color {
+    pub(crate) const CANVAS: usize = 0;
+    pub(crate) const CANVAS_TEXT: usize = 1;
+    pub(crate) const LINK_TEXT: usize = 2;
+    pub(crate) const VISITED_TEXT: usize = 3;
+    pub(crate) const ACTIVE_TEXT: usize = 4;
+    pub(crate) const MARK: usize = 5;
+    pub(crate) const MARK_TEXT: usize = 6;
+    pub(crate) const BUTTON_FACE: usize = 7;
+    pub(crate) const BUTTON_TEXT: usize = 8;
+    pub(crate) const BUTTON_BORDER: usize = 9;
+    pub(crate) const FIELD: usize = 10;
+    pub(crate) const FIELD_TEXT: usize = 11;
+    pub(crate) const GRAY_TEXT: usize = 12;
+    pub(crate) const ACCENT_COLOR: usize = 13;
+    pub(crate) const ACCENT_COLOR_TEXT: usize = 14;
+    pub(crate) const SELECTED_ITEM: usize = 15;
+    pub(crate) const SELECTED_ITEM_TEXT: usize = 16;
+    pub(crate) const HIGHLIGHT: usize = 17;
+    pub(crate) const HIGHLIGHT_TEXT: usize = 18;
+    pub(crate) const INACTIVE_HIGHLIGHT: usize = 19;
+    pub(crate) const UI_PAGE: usize = 20;
+    pub(crate) const UI_TEXT: usize = 21;
+    pub(crate) const UI_MUTED: usize = 22;
+    pub(crate) const UI_ALERT: usize = 23;
+    pub(crate) const UI_PRIMARY: usize = 24;
+    pub(crate) const UI_PRIMARY_TEXT: usize = 25;
+    pub(crate) const COUNT: usize = 26;
+}
+
+/// The colors a system theme gives: the color of a Gfx::CSSSystemColor for a light or a dark used color scheme,
+/// or None for the engine's own.
+pub(crate) type SystemTheme<'a> = &'a dyn Fn(usize, bool) -> Option<Rgba>;
+
+const GIVEN_BY_THEME: u64 = 1 << 32;
+
+// Style is computed on several threads, while a new theme arrives on the main one. Each entry is one atomic, the color
+// as Gfx::Color::value() in its low 32 bits and GIVEN_BY_THEME above them, so that no reader sees a color without its
+// flag. The style invalidation that follows a new theme computes again what was read during the change.
+static PROCESS_SYSTEM_THEME: [[AtomicU64; css_system_color::COUNT]; 2] =
+    [const { [const { AtomicU64::new(0) }; css_system_color::COUNT] }; 2];
+
+fn process_system_theme(index: usize, dark: bool) -> Option<Rgba> {
+    let entry = PROCESS_SYSTEM_THEME[usize::from(dark)][index].load(Ordering::Relaxed);
+    (entry & GIVEN_BY_THEME != 0).then(|| Rgba::from_packed(entry as u32))
+}
+
+/// The colors of this process's system theme, in the order of Gfx::CSSSystemColor: `light` and `dark` hold `count`
+/// colors each as Gfx::Color::value() (0xAARRGGBB), and `given` says for each whether the theme gives it. Null
+/// pointers clear them all.
+///
+/// # Safety
+/// Each pointer is null, or points to `count` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rust_css_set_system_colors(
+    light: *const u32,
+    dark: *const u32,
+    given: *const bool,
+    count: usize,
+) {
+    if count != css_system_color::COUNT {
+        return;
+    }
+    let tables = if light.is_null() || dark.is_null() || given.is_null() {
+        None
+    } else {
+        // SAFETY: The caller passes `count` values behind each pointer.
+        unsafe {
+            Some((
+                std::slice::from_raw_parts(light, count),
+                std::slice::from_raw_parts(dark, count),
+                std::slice::from_raw_parts(given, count),
+            ))
+        }
+    };
+    for index in 0..css_system_color::COUNT {
+        for (scheme, entries) in PROCESS_SYSTEM_THEME.iter().enumerate() {
+            let entry = match tables {
+                Some((light, dark, given)) if given[index] => {
+                    GIVEN_BY_THEME | u64::from(if scheme == 1 { dark[index] } else { light[index] })
+                }
+                _ => 0,
+            };
+            entries[index].store(entry, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The system accent color, for `accent-color: auto`.
+pub(crate) fn system_accent_color(dark: bool) -> Rgba {
+    system_color_for_keyword(keyword::ACCENTCOLOR, dark).expect("AccentColor is a system color")
+}
+
+/// The system-color half of KeywordStyleValue::to_color(), against this process's system theme.
+pub(crate) fn system_color_for_keyword(keyword_code: u16, dark: bool) -> Option<Rgba> {
+    system_color_in_theme(&process_system_theme, keyword_code, dark)
+}
+
 /// The system-color half of KeywordStyleValue::to_color(): the keyword fan-out is transcribed
-/// from KeywordStyleValue.cpp, including the two ad-hoc LibWeb derivations. Non-system-color
-/// keywords (currentcolor included) return None.
+/// from KeywordStyleValue.cpp, including the two ad-hoc LibWeb derivations. A color the theme
+/// does not give is the engine's own. Non-system-color keywords (currentcolor included) return
+/// None.
 // https://www.w3.org/TR/css-color-4/#css-system-colors
 // https://www.w3.org/TR/css-color-4/#deprecated-system-colors
-pub(crate) fn system_color_for_keyword(keyword_code: u16, dark: bool) -> Option<Rgba> {
+pub(crate) fn system_color_in_theme(theme: SystemTheme, keyword_code: u16, dark: bool) -> Option<Rgba> {
+    use css_system_color as system;
+    let color = |index: usize, own: fn(bool) -> Rgba| theme(index, dark).unwrap_or_else(|| own(dark));
+    // The browser's own pages fall back to the system color they stand in for.
+    let ui_color = |index: usize, fallback: usize, own: fn(bool) -> Rgba| {
+        theme(index, dark).unwrap_or_else(|| color(fallback, own))
+    };
     match keyword_code {
         // AD-HOC: The spec says that 'accentcolor' and 'accentcolortext' should be resolved
         //         based on the value of the 'accent-color' property, but this isn't implemented
         //         by any other browsers and isn't fully specified
         //         (https://github.com/w3c/csswg-drafts/issues/10971).
-        keyword::ACCENTCOLOR => Some(accent_color(dark)),
-        keyword::ACCENTCOLORTEXT => Some(accent_color_text(dark)),
-        keyword::ACTIVETEXT => Some(active_text(dark)),
+        keyword::ACCENTCOLOR => Some(color(system::ACCENT_COLOR, accent_color)),
+        keyword::ACCENTCOLORTEXT => Some(color(system::ACCENT_COLOR_TEXT, accent_color_text)),
+        keyword::ACTIVETEXT => Some(color(system::ACTIVE_TEXT, active_text)),
         keyword::BUTTONBORDER
         | keyword::ACTIVEBORDER
         | keyword::INACTIVEBORDER
@@ -623,11 +730,11 @@ pub(crate) fn system_color_for_keyword(keyword_code: u16, dark: bool) -> Option<
         | keyword::THREEDHIGHLIGHT
         | keyword::THREEDLIGHTSHADOW
         | keyword::THREEDSHADOW
-        | keyword::WINDOWFRAME => Some(button_border(dark)),
+        | keyword::WINDOWFRAME => Some(color(system::BUTTON_BORDER, button_border)),
         keyword::BUTTONFACE | keyword::BUTTONHIGHLIGHT | keyword::BUTTONSHADOW | keyword::THREEDFACE => {
-            Some(button_face(dark))
+            Some(color(system::BUTTON_FACE, button_face))
         }
-        keyword::BUTTONTEXT => Some(button_text(dark)),
+        keyword::BUTTONTEXT => Some(color(system::BUTTON_TEXT, button_text)),
         keyword::CANVAS
         | keyword::APPWORKSPACE
         | keyword::BACKGROUND
@@ -635,26 +742,36 @@ pub(crate) fn system_color_for_keyword(keyword_code: u16, dark: bool) -> Option<
         | keyword::INFOBACKGROUND
         | keyword::MENU
         | keyword::SCROLLBAR
-        | keyword::WINDOW => Some(canvas(dark)),
+        | keyword::WINDOW => Some(color(system::CANVAS, canvas)),
         keyword::CANVASTEXT
         | keyword::ACTIVECAPTION
         | keyword::CAPTIONTEXT
         | keyword::INFOTEXT
         | keyword::MENUTEXT
-        | keyword::WINDOWTEXT => Some(canvas_text(dark)),
-        keyword::FIELD => Some(field(dark)),
-        keyword::FIELDTEXT => Some(field_text(dark)),
-        keyword::GRAYTEXT | keyword::INACTIVECAPTIONTEXT => Some(gray_text(dark)),
-        keyword::HIGHLIGHT => Some(highlight(dark)),
-        keyword::HIGHLIGHTTEXT => Some(highlight_text(dark)),
-        keyword::MARK => Some(mark(dark)),
-        keyword::MARKTEXT => Some(mark_text(dark)),
-        keyword::SELECTEDITEM => Some(selected_item(dark)),
-        keyword::SELECTEDITEMTEXT => Some(selected_item_text(dark)),
-        keyword::_LIBWEB_BUTTONFACEDISABLED => Some(button_face(dark).with_alpha(128)),
-        keyword::_LIBWEB_BUTTONFACEHOVER => Some(button_face(dark).darkened(0.8)),
-        keyword::LINKTEXT => Some(link_text(dark)),
-        keyword::VISITEDTEXT => Some(visited_text(dark)),
+        | keyword::WINDOWTEXT => Some(color(system::CANVAS_TEXT, canvas_text)),
+        keyword::FIELD => Some(color(system::FIELD, field)),
+        keyword::FIELDTEXT => Some(color(system::FIELD_TEXT, field_text)),
+        keyword::GRAYTEXT | keyword::INACTIVECAPTIONTEXT => Some(color(system::GRAY_TEXT, gray_text)),
+        keyword::HIGHLIGHT => Some(color(system::HIGHLIGHT, highlight)),
+        keyword::HIGHLIGHTTEXT => Some(color(system::HIGHLIGHT_TEXT, highlight_text)),
+        keyword::MARK => Some(color(system::MARK, mark)),
+        keyword::MARKTEXT => Some(color(system::MARK_TEXT, mark_text)),
+        keyword::SELECTEDITEM => Some(color(system::SELECTED_ITEM, selected_item)),
+        keyword::SELECTEDITEMTEXT => Some(color(system::SELECTED_ITEM_TEXT, selected_item_text)),
+        keyword::_LIBWEB_BUTTONFACEDISABLED => Some(color(system::BUTTON_FACE, button_face).with_alpha(128)),
+        keyword::_LIBWEB_BUTTONFACEHOVER => Some(color(system::BUTTON_FACE, button_face).darkened(0.8)),
+        keyword::_LIBWEB_UI_PAGE => Some(ui_color(system::UI_PAGE, system::CANVAS, canvas)),
+        keyword::_LIBWEB_UI_TEXT => Some(ui_color(system::UI_TEXT, system::CANVAS_TEXT, canvas_text)),
+        keyword::_LIBWEB_UI_MUTED => Some(ui_color(system::UI_MUTED, system::GRAY_TEXT, gray_text)),
+        keyword::_LIBWEB_UI_ALERT => Some(ui_color(system::UI_ALERT, system::ACTIVE_TEXT, active_text)),
+        keyword::_LIBWEB_UI_PRIMARY => Some(ui_color(system::UI_PRIMARY, system::ACCENT_COLOR, accent_color)),
+        keyword::_LIBWEB_UI_PRIMARY_TEXT => Some(ui_color(
+            system::UI_PRIMARY_TEXT,
+            system::ACCENT_COLOR_TEXT,
+            accent_color_text,
+        )),
+        keyword::LINKTEXT => Some(color(system::LINK_TEXT, link_text)),
+        keyword::VISITEDTEXT => Some(color(system::VISITED_TEXT, visited_text)),
         _ => None,
     }
 }
@@ -2518,6 +2635,156 @@ mod tests {
         );
         assert_eq!(system_color_for_keyword(keyword::CURRENTCOLOR, false), None);
         assert_eq!(system_color_for_keyword(keyword::AUTO, false), None);
+    }
+
+    /// A theme that gives each color its index in the red channel, and 100 more in the blue one for a dark scheme,
+    /// except `withheld`.
+    fn numbered_theme(withheld: &'static [usize]) -> impl Fn(usize, bool) -> Option<Rgba> {
+        move |index: usize, dark: bool| {
+            (!withheld.contains(&index)).then(|| rgb(index as u8, 7, if dark { 100 } else { 0 }))
+        }
+    }
+
+    fn numbered(index: usize, dark: bool) -> Option<Rgba> {
+        Some(rgb(index as u8, 7, if dark { 100 } else { 0 }))
+    }
+
+    #[test]
+    fn system_colors_come_from_the_theme() {
+        use css_system_color as system;
+        let theme = numbered_theme(&[]);
+        let pairs: &[(u16, usize)] = &[
+            (keyword::ACCENTCOLOR, system::ACCENT_COLOR),
+            (keyword::ACCENTCOLORTEXT, system::ACCENT_COLOR_TEXT),
+            (keyword::ACTIVETEXT, system::ACTIVE_TEXT),
+            (keyword::BUTTONBORDER, system::BUTTON_BORDER),
+            (keyword::THREEDDARKSHADOW, system::BUTTON_BORDER),
+            (keyword::WINDOWFRAME, system::BUTTON_BORDER),
+            (keyword::BUTTONFACE, system::BUTTON_FACE),
+            (keyword::THREEDFACE, system::BUTTON_FACE),
+            (keyword::BUTTONTEXT, system::BUTTON_TEXT),
+            (keyword::CANVAS, system::CANVAS),
+            (keyword::WINDOW, system::CANVAS),
+            (keyword::INFOBACKGROUND, system::CANVAS),
+            (keyword::CANVASTEXT, system::CANVAS_TEXT),
+            (keyword::WINDOWTEXT, system::CANVAS_TEXT),
+            (keyword::FIELD, system::FIELD),
+            (keyword::FIELDTEXT, system::FIELD_TEXT),
+            (keyword::GRAYTEXT, system::GRAY_TEXT),
+            (keyword::INACTIVECAPTIONTEXT, system::GRAY_TEXT),
+            (keyword::HIGHLIGHT, system::HIGHLIGHT),
+            (keyword::HIGHLIGHTTEXT, system::HIGHLIGHT_TEXT),
+            (keyword::MARK, system::MARK),
+            (keyword::MARKTEXT, system::MARK_TEXT),
+            (keyword::SELECTEDITEM, system::SELECTED_ITEM),
+            (keyword::SELECTEDITEMTEXT, system::SELECTED_ITEM_TEXT),
+            (keyword::LINKTEXT, system::LINK_TEXT),
+            (keyword::VISITEDTEXT, system::VISITED_TEXT),
+            (keyword::_LIBWEB_UI_PAGE, system::UI_PAGE),
+            (keyword::_LIBWEB_UI_TEXT, system::UI_TEXT),
+            (keyword::_LIBWEB_UI_MUTED, system::UI_MUTED),
+            (keyword::_LIBWEB_UI_ALERT, system::UI_ALERT),
+            (keyword::_LIBWEB_UI_PRIMARY, system::UI_PRIMARY),
+            (keyword::_LIBWEB_UI_PRIMARY_TEXT, system::UI_PRIMARY_TEXT),
+        ];
+        for &(code, index) in pairs {
+            for dark in [false, true] {
+                assert_eq!(
+                    system_color_in_theme(&theme, code, dark),
+                    numbered(index, dark),
+                    "keyword {code}, dark {dark}"
+                );
+            }
+        }
+        let face = numbered(system::BUTTON_FACE, false).unwrap();
+        assert_eq!(
+            system_color_in_theme(&theme, keyword::_LIBWEB_BUTTONFACEHOVER, false),
+            Some(face.darkened(0.8))
+        );
+        assert_eq!(
+            system_color_in_theme(&theme, keyword::_LIBWEB_BUTTONFACEDISABLED, false),
+            Some(face.with_alpha(128))
+        );
+        assert_eq!(system_color_in_theme(&theme, keyword::CURRENTCOLOR, false), None);
+    }
+
+    #[test]
+    fn system_colors_the_theme_withholds_are_the_engines() {
+        use css_system_color as system;
+        let theme = numbered_theme(&[system::CANVAS, system::BUTTON_FACE]);
+        assert_eq!(
+            system_color_in_theme(&theme, keyword::CANVAS, false),
+            Some(rgb(255, 255, 255))
+        );
+        assert_eq!(
+            system_color_in_theme(&theme, keyword::CANVAS, true),
+            Some(rgb(28, 28, 30))
+        );
+        assert_eq!(
+            system_color_in_theme(&theme, keyword::_LIBWEB_UI_PAGE, true),
+            numbered(system::UI_PAGE, true)
+        );
+        assert_eq!(
+            system_color_in_theme(&theme, keyword::_LIBWEB_BUTTONFACEHOVER, false),
+            Some(rgb(191, 191, 191))
+        );
+        assert_eq!(
+            system_color_in_theme(&theme, keyword::FIELD, false),
+            numbered(system::FIELD, false)
+        );
+
+        // The browser's own colors stand in for the system colors they are drawn like.
+        let theme = numbered_theme(&[
+            system::UI_PAGE,
+            system::UI_TEXT,
+            system::UI_MUTED,
+            system::UI_ALERT,
+            system::UI_PRIMARY,
+            system::UI_PRIMARY_TEXT,
+        ]);
+        for (ui, stand_in) in [
+            (keyword::_LIBWEB_UI_PAGE, system::CANVAS),
+            (keyword::_LIBWEB_UI_TEXT, system::CANVAS_TEXT),
+            (keyword::_LIBWEB_UI_MUTED, system::GRAY_TEXT),
+            (keyword::_LIBWEB_UI_ALERT, system::ACTIVE_TEXT),
+            (keyword::_LIBWEB_UI_PRIMARY, system::ACCENT_COLOR),
+            (keyword::_LIBWEB_UI_PRIMARY_TEXT, system::ACCENT_COLOR_TEXT),
+        ] {
+            assert_eq!(
+                system_color_in_theme(&theme, ui, true),
+                numbered(stand_in, true),
+                "keyword {ui}"
+            );
+        }
+    }
+
+    #[test]
+    fn system_colors_without_a_theme_are_the_engines() {
+        let none = |_: usize, _: bool| None;
+        for (ui, stand_in) in [
+            (keyword::_LIBWEB_UI_PAGE, keyword::CANVAS),
+            (keyword::_LIBWEB_UI_TEXT, keyword::CANVASTEXT),
+            (keyword::_LIBWEB_UI_MUTED, keyword::GRAYTEXT),
+            (keyword::_LIBWEB_UI_ALERT, keyword::ACTIVETEXT),
+            (keyword::_LIBWEB_UI_PRIMARY, keyword::ACCENTCOLOR),
+            (keyword::_LIBWEB_UI_PRIMARY_TEXT, keyword::ACCENTCOLORTEXT),
+        ] {
+            for dark in [false, true] {
+                assert_eq!(
+                    system_color_in_theme(&none, ui, dark),
+                    system_color_in_theme(&none, stand_in, dark),
+                    "keyword {ui}, dark {dark}"
+                );
+            }
+        }
+        assert_eq!(
+            system_color_in_theme(&none, keyword::_LIBWEB_UI_PAGE, true),
+            Some(rgb(28, 28, 30))
+        );
+        assert_eq!(
+            system_color_in_theme(&none, keyword::LINKTEXT, false),
+            Some(rgb(0, 0, 238))
+        );
     }
 }
 

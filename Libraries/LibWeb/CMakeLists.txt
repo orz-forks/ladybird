@@ -166,6 +166,7 @@ set(SOURCES
     CSS/StyleValues/UnresolvedStyleValue.cpp
     CSS/Supports.cpp
     CSS/SyntaxHighlighter/SyntaxHighlighter.cpp
+    CSS/SystemThemeColors.cpp
     CSS/Time.cpp
     CSS/URL.cpp
     CSS/UpdateStyle.cpp

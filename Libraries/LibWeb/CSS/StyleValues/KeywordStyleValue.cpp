@@ -43,6 +43,12 @@ bool KeywordStyleValue::is_color(Keyword keyword)
     case Keyword::Infotext:
     case Keyword::LibwebButtonfacedisabled:
     case Keyword::LibwebButtonfacehover:
+    case Keyword::LibwebUiAlert:
+    case Keyword::LibwebUiMuted:
+    case Keyword::LibwebUiPage:
+    case Keyword::LibwebUiPrimary:
+    case Keyword::LibwebUiPrimaryText:
+    case Keyword::LibwebUiText:
     case Keyword::Linktext:
     case Keyword::Mark:
     case Keyword::Marktext:
