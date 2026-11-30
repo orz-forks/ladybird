@@ -8,12 +8,15 @@
 #include <AK/LexicalPath.h>
 #include <AK/StringBuilder.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/System.h>
 #include <LibCore/Timer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Utilities.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 namespace {
 
@@ -216,6 +219,38 @@ void the_bundled_fonts_are_there(WebView::HeadlessWebView& view)
     expect_value(view, differs("JetBrains Mono"sv, "serif"sv), "true"sv);
 }
 
+void the_new_tab_page_is_the_page_color(WebView::HeadlessWebView& view)
+{
+    load(view, URL::URL::about("newtab"sv));
+    expect_value(view, "getComputedStyle(document.documentElement).backgroundColor"sv, css(light_color(Gfx::CSSSystemColor::UIPage, 4)));
+    expect_value(view, "document.body.children.length"sv, "0"sv);
+}
+
+u16 a_port_nobody_listens_on()
+{
+    auto socket = MUST(Core::System::socket(AF_INET, SOCK_STREAM, 0));
+    sockaddr_in address {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    MUST(Core::System::bind(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+    socklen_t address_size = sizeof(address);
+    VERIFY(::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &address_size) == 0);
+    MUST(Core::System::close(socket));
+    return ntohs(address.sin_port);
+}
+
+void the_error_page_is_drawn_in_the_theme(WebView::HeadlessWebView& view)
+{
+    auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/", a_port_nobody_listens_on())).release_value();
+    view.load_from_browser_ui(url);
+    expect_value(view, "document.title.startsWith('Can\u2019t reach')"sv, "true"sv);
+    expect_value(view, "getComputedStyle(document.documentElement).backgroundColor"sv, css(light_color(Gfx::CSSSystemColor::UIPage, 4)));
+    expect_value(view, "getComputedStyle(document.querySelector('button')).backgroundColor"sv, css(light_color(Gfx::CSSSystemColor::UIPrimary, 4)));
+    expect_value(view, "getComputedStyle(document.querySelector('button')).color"sv, css(light_color(Gfx::CSSSystemColor::UIPrimaryText, 4)));
+    expect_value(view, "getComputedStyle(document.querySelector('.dot')).backgroundColor"sv, css(light_color(Gfx::CSSSystemColor::UIAlert, 4)));
+    expect_value(view, "getComputedStyle(document.querySelector('h1')).fontFamily.split(',')[0].replaceAll('\"', '').trim()"sv, "\"Albert Sans\""sv);
+}
+
 }
 
 TEST_CASE(system_color_theme_reaches_pages)
@@ -229,4 +264,10 @@ TEST_CASE(system_color_theme_reaches_pages)
     pages_get_the_themes_colors(*view);
     colors_the_theme_withholds_are_ladybirds(*view);
     the_bundled_fonts_are_there(*view);
+
+    // A page in a process of its own gets the theme the view was made with.
+    auto pages_view = WebView::HeadlessWebView::create(theme_giving(every_color(), 4), { 800, 600 });
+    wait_for("the initial about:blank to load"sv, [&] { return !pages_view->is_loading(); });
+    the_new_tab_page_is_the_page_color(*pages_view);
+    the_error_page_is_drawn_in_the_theme(*pages_view);
 }
