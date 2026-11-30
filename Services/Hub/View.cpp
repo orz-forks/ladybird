@@ -9,6 +9,8 @@
 #include <Hub/HubCalls.h>
 #include <Hub/HubRustFFI.h>
 #include <Hub/View.h>
+#include <LibGfx/Palette.h>
+#include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebView/DisplayCaptureManager.h>
 #include <LibWebView/PageHost.h>
 #include <LibWebView/PageTranslation.h>
@@ -135,8 +137,16 @@ View::View(InitialState initial_state)
     }
     if (auto* page_host = initial_state.page_host_id.has_value() ? WebView::PageHost::find(*initial_state.page_host_id) : nullptr)
         page_host->add_view(*this);
+    use_system_theme_colors();
     set_page_background_color_to_system_canvas(m_websites_prefer_dark);
     take_browser_system_theme(*this, m_system_theme);
+}
+
+// NB: The Hub draws no page, but the color it reports before a page paints is the system theme's.
+void View::use_system_theme_colors() const
+{
+    if (m_system_theme.is_valid())
+        Web::CSS::SystemColor::use_system_theme(Gfx::Palette(Gfx::PaletteImpl::create_with_anonymous_buffer(m_system_theme)));
 }
 
 ErrorOr<void> View::initialize(Optional<WebView::CanonicalTraversable&> traversable)
@@ -180,6 +190,7 @@ void View::set_viewport(Web::DevicePixelSize size, double device_pixel_ratio)
 void View::set_system_theme(Core::AnonymousBuffer theme)
 {
     m_system_theme = move(theme);
+    use_system_theme_colors();
     update_system_theme(m_system_theme);
     take_browser_system_theme(*this, m_system_theme);
 }
