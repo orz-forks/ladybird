@@ -460,8 +460,9 @@ void View::forward_callbacks_to_ui(bool is_tab)
     on_activate_tab = forward_event<Messages::HubClient::ViewActivateTab>(*this);
     on_activate_tab_and_window = forward_event<Messages::HubClient::ViewActivateTabAndWindow>(*this);
     on_navigation_blocked = [this](URL::URL const& url, Web::HTML::UserNavigationInvolvement user_involvement) {
+        // NB: What the browser's UI starts, the UI knows of: its loads, reloads and history traversals may be the embedder's.
         if (auto* ui = ConnectionFromUI::the())
-            ui->send<Messages::HubClient::ViewNavigationBlocked>(view_id(), url, user_involvement != Web::HTML::UserNavigationInvolvement::None);
+            ui->send<Messages::HubClient::ViewNavigationBlocked>(view_id(), url, user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
     };
 
     on_page_message = [this](URL::Origin const& origin, JsonValue const& data) {
