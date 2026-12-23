@@ -1229,7 +1229,7 @@ void ViewImplementation::did_refuse_top_level_navigation(URL::URL const& url, We
         on_navigation_blocked(url, user_involvement);
 }
 
-void ViewImplementation::evaluate_javascript(u64 request_id, String source)
+void ViewImplementation::evaluate_javascript(u64 request_id, String source, Optional<Vector<Web::OriginPattern>> origins)
 {
     auto page = has_traversable() ? traversable().display_page() : nullptr;
     if (!page || !page->is_open()) {
@@ -1238,7 +1238,7 @@ void ViewImplementation::evaluate_javascript(u64 request_id, String source)
         return;
     }
     m_pending_javascript_evaluations.set(request_id, *page);
-    page->async_evaluate_javascript(request_id, move(source));
+    page->async_evaluate_javascript(request_id, move(source), move(origins));
 }
 
 void ViewImplementation::did_evaluate_javascript(Badge<WebContentPage>, WebContentPage& page, u64 request_id, Optional<JsonValue> value, Optional<String> error)

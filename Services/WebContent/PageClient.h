@@ -133,8 +133,9 @@ public:
     // What the embedder runs in each new top-level document before its own scripts, and the origins whose documents
     // may post messages to it.
     void set_app_settings(Vector<Web::InitScript>, Optional<Vector<Web::OriginPattern>> messaging_origins);
-    // Runs source in the top-level document and answers with did_evaluate_javascript.
-    void evaluate_javascript(u64 request_id, StringView source);
+    // Runs source in the top-level document, if it is of one of the origins given, and answers with
+    // did_evaluate_javascript.
+    void evaluate_javascript(u64 request_id, StringView source, Optional<Vector<Web::OriginPattern>> const& origins);
     virtual void did_output_js_console_message(WebView::ConsoleOutput const&) override;
 
     Vector<Web::CSS::StyleSheetIdentifier> list_style_sheets() const;

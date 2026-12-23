@@ -216,7 +216,7 @@ endpoint WebContentServer routed by Web::PageId page_id
     complete_js_console_input(Web::PageId page_id, String input) => async (Optional<Vector<String>> matches, String match_prop)
     run_javascript(Web::PageId page_id, String js_source) =|
     set_app_settings(Web::PageId page_id, Vector<Web::InitScript> init_scripts, Optional<Vector<Web::OriginPattern>> messaging_origins) =|
-    evaluate_javascript(Web::PageId page_id, u64 request_id, String source) =|
+    evaluate_javascript(Web::PageId page_id, u64 request_id, String source, Optional<Vector<Web::OriginPattern>> origins) =|
 
     list_style_sheets(Web::PageId page_id) => async (Vector<Web::CSS::StyleSheetIdentifier> style_sheets)
     request_style_sheet_source(Web::PageId page_id, Web::CSS::StyleSheetIdentifier identifier) => async (Utf16String source)

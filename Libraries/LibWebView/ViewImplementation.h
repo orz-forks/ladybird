@@ -376,11 +376,12 @@ public:
     virtual void did_refuse_top_level_navigation(URL::URL const&, Web::HTML::UserNavigationInvolvement);
 
     // Runs source in the top-level document, and answers with on_evaluate_javascript_result. The answer is the
-    // completion value, or what a promise it is settles to, as JSON.
+    // completion value, or what a promise it is settles to, as JSON. A document that is of none of the origins given is
+    // not the one the embedder meant: the answer is that it was replaced.
     static constexpr u8 EVALUATE_JAVASCRIPT_SUCCEEDED = 0;
     static constexpr u8 EVALUATE_JAVASCRIPT_THREW = 1;
     static constexpr u8 EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED = 2;
-    void evaluate_javascript(u64 request_id, String source);
+    void evaluate_javascript(u64 request_id, String source, Optional<Vector<Web::OriginPattern>> origins = {});
     void did_evaluate_javascript(Badge<WebContentPage>, WebContentPage&, u64 request_id, Optional<JsonValue> value, Optional<String> error);
     void did_post_parasol_message(Badge<WebContentPage>, URL::Origin const&, JsonValue data);
 

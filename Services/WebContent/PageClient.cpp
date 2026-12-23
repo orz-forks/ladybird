@@ -3186,10 +3186,11 @@ void PageClient::page_did_post_parasol_message(Web::DOM::Document const& documen
     client().async_did_post_parasol_message(m_id, document.id(), move(data));
 }
 
-void PageClient::evaluate_javascript(u64 request_id, StringView source)
+void PageClient::evaluate_javascript(u64 request_id, StringView source, Optional<Vector<Web::OriginPattern>> const& origins)
 {
     auto document = hosted_top_level_document(page());
-    if (!document || !document->window()) {
+    // NB: The embedder asked for the document it knew of, which another one can have replaced since.
+    if (!document || !document->window() || (origins.has_value() && !url_is_from(*origins, document->url()))) {
         client().async_did_evaluate_javascript(m_id, request_id, {}, {});
         return;
     }

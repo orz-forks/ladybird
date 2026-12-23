@@ -66,6 +66,8 @@ private:
         // A page that moves to another origin once moves_out is set.
         if (path == "/moving"sv)
             return moves_out ? redirect("localhost"sv, "/other"sv) : Test::PageResponse { .body = "<!DOCTYPE html><title>Moving</title>"sv };
+        if (path == "/held"sv)
+            return { .body = "<!DOCTYPE html><title>Held</title>"sv, .hold = true };
         // Out to another origin and back, as single sign-on goes.
         if (path == "/bounce"sv)
             return redirect("localhost"sv, "/bounce-back"sv);
@@ -168,7 +170,7 @@ struct Evaluation {
     u8 error_kind { 0 };
 };
 
-Evaluation evaluate(WebView::ViewImplementation& view, StringView source, Function<void()> meanwhile = nullptr)
+Evaluation evaluate(WebView::ViewImplementation& view, StringView source, Function<void()> meanwhile = nullptr, Optional<Vector<Web::OriginPattern>> origins = {})
 {
     static u64 next_request_id = 1;
     auto request_id = next_request_id++;
@@ -177,7 +179,7 @@ Evaluation evaluate(WebView::ViewImplementation& view, StringView source, Functi
         if (id == request_id)
             evaluation = Evaluation { value, error, error_kind };
     };
-    view.evaluate_javascript(request_id, MUST(String::from_utf8(source)));
+    view.evaluate_javascript(request_id, MUST(String::from_utf8(source)), move(origins));
     if (meanwhile)
         meanwhile();
     wait_for(ByteString::formatted("{} to be evaluated", source), [&] { return evaluation.has_value(); });
@@ -398,6 +400,44 @@ void evaluation_answers_with_json(Core::AnonymousBuffer const& theme, TestServer
     outln("an evaluation whose document goes away ends");
 }
 
+void evaluation_keeps_to_the_origins_asked_for(Core::AnonymousBuffer const& theme, TestServer const& server)
+{
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    wait_for("the initial about:blank to load"sv, [&] { return !view->is_loading(); });
+    auto title_in = [&](StringView host) {
+        return evaluate(*view, "document.title"sv, nullptr, Vector { server.origin(host) });
+    };
+    auto expect_not_run = [](Evaluation const& evaluation) {
+        EXPECT_EQ(evaluation.error_kind, WebView::ViewImplementation::EVALUATE_JAVASCRIPT_DOCUMENT_REPLACED);
+        EXPECT(!evaluation.value.has_value());
+    };
+    auto expect_title_is = [](Evaluation const& evaluation, StringView json) {
+        EXPECT_EQ(evaluation.error_kind, WebView::ViewImplementation::EVALUATE_JAVASCRIPT_SUCCEEDED);
+        EXPECT(evaluation.value.has_value() && evaluation.value->serialized() == json);
+    };
+    expect_not_run(title_in("127.0.0.1"sv));
+
+    load(*view, server.url("localhost"sv, "/other"sv));
+    expect_not_run(title_in("127.0.0.1"sv));
+    expect_title_is(title_in("localhost"sv), "\"Other\""sv);
+    outln("a script for some origins runs in no document of another one");
+
+    // The view shows the address of the page it goes to, and still the page it leaves.
+    auto held = server.url("127.0.0.1"sv, "/held"sv);
+    view->load_from_browser_ui(held);
+    EXPECT_EQ(view->displayed_url(), held);
+    expect_not_run(title_in("127.0.0.1"sv));
+    expect_title_is(title_in("localhost"sv), "\"Other\""sv);
+    view->stop_loading();
+    outln("nor while a page of those origins is on its way");
+
+    load(*view, server.url("127.0.0.1"sv, "/page"sv));
+    expect_title_is(title_in("127.0.0.1"sv), "\"App\""sv);
+    load(*view, URL::about_blank());
+    expect_not_run(title_in("127.0.0.1"sv));
+    outln("nor in about:blank, which has the origin of whoever opened it");
+}
+
 void init_scripts_and_messages(Core::AnonymousBuffer const& theme, TestServer const& server)
 {
     auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
@@ -456,5 +496,6 @@ TEST_CASE(app_web_view)
     allowlist_keeps_the_view_to_its_origins(theme, server);
     allowlist_holds_in_the_session_history(theme, server);
     evaluation_answers_with_json(theme, server);
+    evaluation_keeps_to_the_origins_asked_for(theme, server);
     init_scripts_and_messages(theme, server);
 }
