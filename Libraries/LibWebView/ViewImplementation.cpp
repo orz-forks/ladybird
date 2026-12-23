@@ -6566,8 +6566,11 @@ void ViewImplementation::replace_context_menu_misspelling(Utf16String const& rep
 
 void ViewImplementation::copy_context_menu_image()
 {
-    if (m_image_context_menu_page && m_image_context_menu_page->is_open())
-        m_image_context_menu_page->async_copy_context_menu_image();
+    if (!m_image_context_menu_page || !m_image_context_menu_page->is_open())
+        return;
+    // The user asked for the copy just now, however long the menu was open.
+    m_image_context_menu_page->give_user_activation();
+    m_image_context_menu_page->async_copy_context_menu_image();
 }
 
 void ViewImplementation::do_context_menu_navigation_action(u64 context_menu_id, ContextMenuNavigationTarget target, ContextMenuNavigationAction action)
