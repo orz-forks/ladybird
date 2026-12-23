@@ -394,16 +394,15 @@ static ErrorOr<void> add_loader_manifest_paths(Vector<PathRule>& paths, HashTabl
     return {};
 }
 
-// libgbm loads its backend when the first device is created, after Landlock is in place, from the directories in
-// GBM_BACKENDS_PATH or else from the one that it was built with. We cannot tell the latter, but it is among the library
-// directories of the systems that use it, which are allowed already.
-static ErrorOr<void> add_gbm_backend_paths(Vector<PathRule>& paths, HashTable<ByteString>& visited)
+// Allows the directories that an environment variable names for a loader to find its drivers in, along with what each
+// driver there loads through its RUNPATH. The loader only opens the files whose names end in the suffix.
+static ErrorOr<void> add_driver_directories_from_environment(Vector<PathRule>& paths, StringView variable, StringView driver_suffix, HashTable<ByteString>& visited)
 {
-    auto backend_directories = Core::Environment::get("GBM_BACKENDS_PATH"sv);
-    if (!backend_directories.has_value())
+    auto driver_directories = Core::Environment::get(variable);
+    if (!driver_directories.has_value())
         return {};
 
-    for (auto directory : backend_directories->split_view(':')) {
+    for (auto directory : driver_directories->split_view(':')) {
         if (!directory.starts_with('/'))
             continue;
         auto metadata = Core::System::stat(directory);
@@ -413,24 +412,38 @@ static ErrorOr<void> add_gbm_backend_paths(Vector<PathRule>& paths, HashTable<By
 
         ErrorOr<void> result;
         auto flags = static_cast<Core::DirIterator::Flags>(Core::DirIterator::SkipDots | Core::DirIterator::NoStat);
-        // NB: A directory that we cannot list only costs us what its backends need, so we let it go.
+        // NB: A directory that we cannot list only costs us what its drivers need, so we let it go.
         (void)Core::Directory::for_each_entry(directory, flags, [&](Core::DirectoryEntry const& entry, Core::Directory const&) -> ErrorOr<IterationDecision> {
-            if (!entry.name.ends_with("_gbm.so"sv))
+            if (!entry.name.ends_with(driver_suffix))
                 return IterationDecision::Continue;
-            auto backend_path = LexicalPath::join(directory, entry.name).string();
-            auto backend_metadata = Core::System::stat(backend_path);
-            if (backend_metadata.is_error() || !S_ISREG(backend_metadata.value().st_mode))
+            auto driver_path = LexicalPath::join(directory, entry.name).string();
+            auto driver_metadata = Core::System::stat(driver_path);
+            if (driver_metadata.is_error() || !S_ISREG(driver_metadata.value().st_mode))
                 return IterationDecision::Continue;
-            // A backend may be a symbolic link into another directory, as in the driver directory of NixOS, and Landlock
+            // A driver may be a symbolic link into another directory, as in the driver directory of NixOS, and Landlock
             // checks the file that it points to.
-            result = add_path_if_exists(paths, backend_path, PathRule::Access::ReadOnly);
+            result = add_path_if_exists(paths, driver_path, PathRule::Access::ReadOnly);
             if (!result.is_error())
-                result = add_library_dependency_paths(paths, backend_path, visited);
+                result = add_library_dependency_paths(paths, driver_path, visited);
             return result.is_error() ? IterationDecision::Break : IterationDecision::Continue;
         });
         TRY(result);
     }
     return {};
+}
+
+// libgbm loads its backend when the first device is created, after Landlock is in place, from the directories in
+// GBM_BACKENDS_PATH or else from the one that it was built with. We cannot tell the latter, but it is among the library
+// directories of the systems that use it, which are allowed already.
+static ErrorOr<void> add_gbm_backend_paths(Vector<PathRule>& paths, HashTable<ByteString>& visited)
+{
+    return add_driver_directories_from_environment(paths, "GBM_BACKENDS_PATH"sv, "_gbm.so"sv, visited);
+}
+
+// libva does the same with the driver of a display that it opens, and LIBVA_DRIVERS_PATH.
+static ErrorOr<void> add_va_driver_paths(Vector<PathRule>& paths, HashTable<ByteString>& visited)
+{
+    return add_driver_directories_from_environment(paths, "LIBVA_DRIVERS_PATH"sv, "_drv_video.so"sv, visited);
 }
 
 // Besides its own drirc.d, Mesa reads driconf from /etc/drirc and ~/.drirc, or from the directories in DRIRC_CONFIGDIR
@@ -506,6 +519,7 @@ ErrorOr<void> add_gpu_driver_paths(Vector<PathRule>& paths)
     HashTable<ByteString> visited;
     TRY(add_loader_manifest_paths(paths, visited));
     TRY(add_gbm_backend_paths(paths, visited));
+    TRY(add_va_driver_paths(paths, visited));
     TRY(add_mesa_user_configuration_paths(paths));
     TRY(add_amdgpu_ids_paths_from_environment(paths));
 

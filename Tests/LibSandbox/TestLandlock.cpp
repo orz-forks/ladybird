@@ -541,6 +541,28 @@ TEST_CASE(gpu_driver_paths_allow_the_gbm_backends_and_what_they_load)
     EXPECT(!allows_reading(rules, "relative/gbm"sv));
 }
 
+TEST_CASE(gpu_driver_paths_allow_the_va_drivers_and_what_they_load)
+{
+    TemporaryDirectory directory;
+    directory.make_directories({ "dri"sv, "lib"sv, "dependencies"sv, "unrelated"sv });
+
+    // Mesa's VA-API drivers are all links to the one library that holds them.
+    write_elf_library(directory.path("lib/libdrivers.so"sv), { .needed = { "libdependency.so" }, .runpath = directory.path("dependencies"sv) });
+    VERIFY(symlink("../lib/libdrivers.so", directory.path("dri/test_drv_video.so"sv).characters()) == 0);
+    write_elf_library(directory.path("dependencies/libdependency.so"sv), { .needed = {} });
+    // libva only loads the files that end in _drv_video.so.
+    write_elf_library(directory.path("dri/test_dri.so"sv), { .needed = {}, .runpath = directory.path("unrelated"sv) });
+
+    ScopedEnvironmentVariable drivers { "LIBVA_DRIVERS_PATH", ByteString::formatted("relative/dri:{}", directory.path("dri"sv)) };
+    auto rules = gpu_driver_rules_for(directory.path("no-drivers"sv));
+    EXPECT(allows_reading(rules, directory.path("dri"sv)));
+    EXPECT(allows_reading(rules, directory.path("dri/test_drv_video.so"sv)));
+    EXPECT(allows_reading(rules, directory.path("dependencies"sv)));
+    EXPECT(allows_reading(rules, directory.path("dependencies/libdependency.so"sv)));
+    EXPECT(!allows_reading(rules, directory.path("unrelated"sv)));
+    EXPECT(!allows_reading(rules, "relative/dri"sv));
+}
+
 TEST_CASE(gpu_driver_paths_allow_the_driconf_of_the_mesa_that_a_driver_manifest_comes_from)
 {
     TemporaryDirectory directory;
