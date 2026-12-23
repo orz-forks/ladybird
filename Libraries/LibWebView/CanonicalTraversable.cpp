@@ -1488,6 +1488,32 @@ void CanonicalTraversable::did_fail_history_navigation_population(HistoryOperati
     operation.algorithm->process_changing_navigable_continuations();
 }
 
+// AD-HOC: The view's embedder may keep its top-level navigations to some origins. An entry can be from before it did, and
+//         its document can still be there to show again, so a step is asked before it starts. Where the redirects of an
+//         entry's URL end is asked when its document loads.
+bool CanonicalTraversable::refuses_history_step(i32 target_step, Web::HTML::UserNavigationInvolvement user_involvement)
+{
+    auto const* target_entry = m_session_history.get_the_target_history_entry(*this, target_step);
+    if (!target_entry)
+        return false;
+    // The step only changes frames of the page that is there.
+    if (target_entry == current_session_history_entry().ptr() && !target_entry->document_state->reload_pending)
+        return false;
+    return refuses_top_level_navigation(target_entry->url, user_involvement);
+}
+
+// AD-HOC: A refused step leaves the document that was there, and leaves the view at the step of that document.
+void CanonicalTraversable::refuse_history_step(HistoryOperation& operation, Web::HistoryOperationOutcome outcome)
+{
+    // NB: The step sets the current entry before its document loads, which a later step to that entry would see as no
+    //     change.
+    set_current_session_history_entry(active_session_history_entry());
+    // NB: The view awaits a load from when it asks for a crashed page again, before the step that is to begin it.
+    if (auto view = this->view(); view.has_value() && view->is_loading())
+        operation.has_unactivated_load = true;
+    finish_history_operation(operation.operation_id, move(outcome));
+}
+
 void CanonicalTraversable::continue_history_navigation_population(Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, WebContentPage& job_page, RefPtr<WebContentPage> host)
 {
     auto* operation = find_history_operation(operation_id);
@@ -1496,7 +1522,12 @@ void CanonicalTraversable::continue_history_navigation_population(Web::HTML::Cro
     if (!populating)
         return;
     if (!host) {
-        did_fail_history_navigation_population(*operation, *changing_navigable);
+        // NB: The page has fired the navigate event by now, after which the navigation API no longer tracks the step and
+        //     takes no result for it. It ends without one, as a step that is abandoned does.
+        if (populating->loader->was_refused_by_view())
+            refuse_history_step(*operation, {});
+        else
+            did_fail_history_navigation_population(*operation, *changing_navigable);
         return;
     }
     NonnullRefPtr loader = populating->loader;

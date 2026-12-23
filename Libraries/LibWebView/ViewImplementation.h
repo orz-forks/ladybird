@@ -370,8 +370,8 @@ public:
     // keep to, the scripts that run in its pages first, and the pages that may post messages to the embedder.
     void set_app_settings(Web::AppSettings);
     Web::AppSettings const& app_settings() const { return m_app_settings; }
-    // Asked of every top-level navigation, whether the page, the user or the UI starts it, and of where its redirects
-    // end. History traversals are not asked: the entries they go to were allowed when they were made.
+    // Asked of every top-level navigation, reload and history traversal, whether the page, the user or the UI starts it,
+    // and of where its redirects end.
     virtual bool allows_top_level_navigation(URL::URL const&) const;
     virtual void did_refuse_top_level_navigation(URL::URL const&, Web::HTML::UserNavigationInvolvement);
 

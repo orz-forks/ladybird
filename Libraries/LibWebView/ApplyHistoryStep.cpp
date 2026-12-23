@@ -88,6 +88,13 @@ void ApplyHistoryStep::apply_the_history_step()
         }
     }
 
+    // AD-HOC: The view's embedder may refuse a traversal or a reload, as it may a navigation.
+    auto traverses_or_reloads = first_is_one_of(m_navigation_type, Web::Bindings::NavigationType::Traverse, Web::Bindings::NavigationType::Reload);
+    if (traverses_or_reloads && m_traversable.refuses_history_step(m_target_step, m_user_involvement)) {
+        m_traversable.refuse_history_step(m_operation, Web::HTML::HistoryStepResult::InitiatorDisallowed);
+        return;
+    }
+
     // 4. Let navigablesCrossingDocuments be the result of getting all navigables that might experience a
     //    cross-document traversal given traversable and targetStep.
     auto navigables_crossing_documents = m_session_history.get_all_navigables_that_might_experience_a_cross_document_traversal(m_traversable, m_target_step);

@@ -125,6 +125,8 @@ public:
     void let_host_adopt_response_body(WebContentPage const& host, Function<void(bool)> steps);
     Web::HTML::NavigationPopulationRequest const& request() const { return m_request; }
     NavigationPopulationResult const& result() const;
+    // Whether the population ended without a document because the view's embedder keeps to other origins.
+    bool was_refused_by_view() const { return m_was_refused_by_view; }
     Web::HTML::HistoryEntryUpdates const& history_entry_updates() const { return result().history_entry_updates; }
     // The URL that the response came from after redirects, once it has one.
     Optional<URL::URL> response_url() const { return m_result.has_value() ? m_result->history_entry_updates.url : Optional<URL::URL> {}; }
@@ -169,6 +171,7 @@ private:
     Optional<Web::HTML::NavigationDocumentContent> m_document_content;
     Optional<NavigationParams> m_inline_document_params;
     bool m_has_reported_navigation_failed { false };
+    bool m_was_refused_by_view { false };
     Optional<Web::HTML::DocumentInitialization> m_document_initialization;
     Optional<WebDriverBiDiResponseEnd> m_webdriver_bidi_response_end;
     Optional<WebDriverBiDiResponseEnd> m_handed_off_webdriver_bidi_response_end;

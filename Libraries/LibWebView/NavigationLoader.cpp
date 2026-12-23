@@ -289,6 +289,7 @@ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult r
         return;
     }
     if (view_refuses_where_redirects_ended()) {
+        m_was_refused_by_view = true;
         end_population_before_deciding_response_handling();
         return;
     }
@@ -298,13 +299,10 @@ void NavigationLoader::did_create_navigation_params(NavigationPopulationResult r
 // AD-HOC: The view's embedder may keep its top-level navigations to some origins, which a redirect may have left. Where
 //         the redirects went on the way does not count, only where they ended. A refused navigation leaves the document
 //         that was there, rather than an error page in its place.
+// NB: A history step that loads its entry's document again is asked as well. The entry can have the URL of a redirect
+//     that no navigation followed, which pushState() gave it or which redirects only since.
 bool NavigationLoader::view_refuses_where_redirects_ended()
 {
-    // NB: A history step that loads its entry's document again is no navigation, even if it finalizes one.
-    auto navigation = m_request.navigation_id.has_value() ? m_navigable->navigation_with_id(*m_request.navigation_id) : nullptr;
-    if (!navigation || navigation->loader().ptr() != this)
-        return false;
-
     auto final_url = m_result->navigation_params.visit(
         [](NavigationParams const& params) { return params.response->url().value(); },
         [](Web::HTML::NonFetchSchemeNavigationParams const& params) { return params.url; },

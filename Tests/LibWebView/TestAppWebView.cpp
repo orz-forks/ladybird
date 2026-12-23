@@ -16,6 +16,7 @@
 #include <LibURL/Origin.h>
 #include <LibWebCommon/AppSettings.h>
 #include <LibWebCommon/Page/InputEvent.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Utilities.h>
 #include <signal.h>
@@ -33,6 +34,8 @@ public:
     {
         return Web::OriginPattern::parse(ByteString::formatted("http://{}:{}", host, port())).release_value();
     }
+
+    bool moves_out { false };
 
 private:
     Test::PageResponse respond(StringView path)
@@ -60,6 +63,9 @@ private:
         // No server listens where this redirect ends.
         if (path == "/redirect-to-nowhere"sv)
             return { .status = "302 Found"sv, .headers = "Location: http://localhost:1/\r\n"sv };
+        // A page that moves to another origin once moves_out is set.
+        if (path == "/moving"sv)
+            return moves_out ? redirect("localhost"sv, "/other"sv) : Test::PageResponse { .body = "<!DOCTYPE html><title>Moving</title>"sv };
         // Out to another origin and back, as single sign-on goes.
         if (path == "/bounce"sv)
             return redirect("localhost"sv, "/bounce-back"sv);
@@ -275,6 +281,99 @@ void allowlist_keeps_the_view_to_its_origins(Core::AnonymousBuffer const& theme,
     outln("about:blank is allowed");
 }
 
+void expect_the_page_stayed(WebView::ViewImplementation& view, URL::URL const& url, StringView title)
+{
+    expect_url(view, url);
+    expect_value(view, "document.title"sv, ByteString::formatted("\"{}\"", title));
+    // The step it is at is still its own: another traversal starts from there.
+    EXPECT_EQ(view.traversable().session_history().current_entry().url, url);
+}
+
+void run(WebView::ViewImplementation& view, StringView source)
+{
+    view.run_javascript(MUST(String::from_utf8(source)));
+}
+
+void allowlist_holds_in_the_session_history(Core::AnonymousBuffer const& theme, TestServer& server)
+{
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    wait_for("the initial about:blank to load"sv, [&] { return !view->is_loading(); });
+
+    // An entry made before the view had an allowlist, whose document is loaded again or still there.
+    auto page = server.url("127.0.0.1"sv, "/page"sv);
+    auto landed = server.url("127.0.0.1"sv, "/landed"sv);
+    auto other = server.url("localhost"sv, "/other"sv);
+    load(*view, other);
+    load(*view, page);
+    view->set_app_settings({ .allowed_origins = Vector { server.origin("127.0.0.1"sv) }, .init_scripts = {}, .messaging_origins = {} });
+    auto back = expect_blocked("a traversal to an entry of another origin"sv, *view, [&] { view->traverse_the_history_by_delta(-1); });
+    EXPECT_EQ(back.url, other);
+    EXPECT(back.user_involvement == Web::HTML::UserNavigationInvolvement::BrowserUI);
+    expect_the_page_stayed(*view, page, "App"sv);
+    auto back_by_script = expect_blocked("a script's traversal to an entry of another origin"sv, *view, [&] { run(*view, "history.back()"sv); });
+    EXPECT_EQ(back_by_script.url, other);
+    EXPECT(back_by_script.user_involvement == Web::HTML::UserNavigationInvolvement::None);
+    expect_the_page_stayed(*view, page, "App"sv);
+    outln("a traversal to an entry of another origin is refused, and the page stays");
+
+    // pushState() gives the page the address of a redirect without a request for it.
+    auto redirect_out = server.url("127.0.0.1"sv, "/redirect-out"sv);
+    auto by_script = expect_blocked("a script's reload that redirects to another origin"sv, *view, [&] {
+        run(*view, "history.pushState({}, '', '/redirect-out'); location.reload()"sv);
+    });
+    EXPECT_EQ(by_script.url, other);
+    EXPECT(by_script.user_involvement == Web::HTML::UserNavigationInvolvement::None);
+    expect_the_page_stayed(*view, redirect_out, "App"sv);
+    auto by_ui = expect_blocked("a reload that redirects to another origin"sv, *view, [&] { view->reload(); });
+    EXPECT_EQ(by_ui.url, other);
+    EXPECT(by_ui.user_involvement == Web::HTML::UserNavigationInvolvement::BrowserUI);
+    expect_the_page_stayed(*view, redirect_out, "App"sv);
+    auto by_navigation_api = expect_blocked("a reload by the navigation API"sv, *view, [&] { run(*view, "navigation.reload()"sv); });
+    EXPECT_EQ(by_navigation_api.url, other);
+    expect_the_page_stayed(*view, redirect_out, "App"sv);
+    outln("a reload that redirects to another origin is refused, and the page stays");
+
+    auto to_mail = expect_blocked("a reload that redirects to mailto:"sv, *view, [&] {
+        run(*view, "history.replaceState({}, '', '/redirect-to-mail'); location.reload()"sv);
+    });
+    EXPECT_EQ(to_mail.url.serialize(), "mailto:someone@example.org"sv);
+    expect_the_page_stayed(*view, server.url("127.0.0.1"sv, "/redirect-to-mail"sv), "App"sv);
+    run(*view, "history.replaceState({}, '', '/redirect-out')"sv);
+    wait_for("the page to have its address back"sv, [&] { return view->url() == redirect_out; });
+    outln("a reload that redirects to another application's scheme is refused");
+
+    // The entry's document is loaded again when the view goes back to it, as the ones after it are.
+    load(*view, landed);
+    auto traversed = expect_blocked("a traversal that redirects to another origin"sv, *view, [&] { view->traverse_the_history_by_delta(-1); });
+    EXPECT_EQ(traversed.url, other);
+    expect_the_page_stayed(*view, landed, "Landed"sv);
+    auto traversed_by_navigation_api = expect_blocked("a traversal by the navigation API"sv, *view, [&] { run(*view, "navigation.back()"sv); });
+    EXPECT_EQ(traversed_by_navigation_api.url, other);
+    expect_the_page_stayed(*view, landed, "Landed"sv);
+    view->traverse_the_history_by_delta(-2);
+    wait_for("the entry before the refused one"sv, [&] { return view->url() == page && !view->is_loading(); });
+    outln("a traversal that redirects to another origin is refused, and the ones around it go on");
+
+    // An address that was a page when the view first went there.
+    auto moving = server.url("127.0.0.1"sv, "/moving"sv);
+    load(*view, moving);
+    server.moves_out = true;
+    auto moved = expect_blocked("a reload of a page that moved out"sv, *view, [&] { run(*view, "location.reload()"sv); });
+    server.moves_out = false;
+    EXPECT_EQ(moved.url, other);
+    expect_the_page_stayed(*view, moving, "Moving"sv);
+    view->reload();
+    expect_the_page_stayed(*view, moving, "Moving"sv);
+    outln("a page that moved to another origin stays when it is reloaded, until it is back");
+
+    // Frames may go anywhere, also when they are loaded again.
+    auto frame = ByteString::formatted("new Promise(resolve => {{ const frame = document.createElement('iframe'); let loads = 0;"
+                                       "frame.onload = () => {{ if (++loads === 1) frame.contentWindow.location.replace('/redirect-out'); else resolve(frame.contentWindow.length); }};"
+                                       "frame.src = '/landed'; document.body.append(frame); }})");
+    expect_value(*view, frame, "0"sv);
+    outln("a frame that redirects to another origin loads");
+}
+
 void evaluation_answers_with_json(Core::AnonymousBuffer const& theme, TestServer const& server)
 {
     auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
@@ -355,6 +454,7 @@ TEST_CASE(app_web_view)
 
     TestServer server;
     allowlist_keeps_the_view_to_its_origins(theme, server);
+    allowlist_holds_in_the_session_history(theme, server);
     evaluation_answers_with_json(theme, server);
     init_scripts_and_messages(theme, server);
 }
