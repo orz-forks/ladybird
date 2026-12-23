@@ -55,6 +55,11 @@ private:
 
         if (path == "/redirect-out"sv)
             return redirect("localhost"sv, "/other"sv);
+        if (path == "/redirect-to-mail"sv)
+            return { .status = "302 Found"sv, .headers = "Location: mailto:someone@example.org\r\n"sv };
+        // No server listens where this redirect ends.
+        if (path == "/redirect-to-nowhere"sv)
+            return { .status = "302 Found"sv, .headers = "Location: http://localhost:1/\r\n"sv };
         // Out to another origin and back, as single sign-on goes.
         if (path == "/bounce"sv)
             return redirect("localhost"sv, "/bounce-back"sv);
@@ -252,6 +257,16 @@ void allowlist_keeps_the_view_to_its_origins(Core::AnonymousBuffer const& theme,
     view->load_from_browser_ui(server.url("127.0.0.1"sv, "/bounce"sv));
     expect_url(*view, server.url("127.0.0.1"sv, "/landed"sv));
     outln("redirects through another origin and back are allowed");
+
+    auto to_mail = expect_blocked("a redirect to mailto:"sv, *view, [&] { view->load_from_browser_ui(server.url("127.0.0.1"sv, "/redirect-to-mail"sv)); });
+    EXPECT_EQ(to_mail.url.serialize(), "mailto:someone@example.org"sv);
+    expect_url(*view, server.url("127.0.0.1"sv, "/landed"sv));
+    outln("a redirect to another application's scheme is refused");
+
+    auto to_nowhere = expect_blocked("a redirect to another origin without a server"sv, *view, [&] { view->load_from_browser_ui(server.url("127.0.0.1"sv, "/redirect-to-nowhere"sv)); });
+    EXPECT_EQ(to_nowhere.url.serialize(), "http://localhost:1/"sv);
+    expect_url(*view, server.url("127.0.0.1"sv, "/landed"sv));
+    outln("a redirect to another origin that does not answer is refused, and no error page takes the page's place");
 
     load(*view, server.url("app.localhost"sv, "/other"sv));
     outln("a subdomain of a wildcard pattern is allowed");

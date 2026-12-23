@@ -305,8 +305,10 @@ bool NavigationLoader::view_refuses_where_redirects_ended()
     if (!navigation || navigation->loader().ptr() != this)
         return false;
 
-    auto const* navigation_params = m_result->navigation_params.get_pointer<NavigationParams>();
-    auto const& final_url = navigation_params ? navigation_params->response->url().value() : m_request.history_entry.url;
+    auto final_url = m_result->navigation_params.visit(
+        [](NavigationParams const& params) { return params.response->url().value(); },
+        [](Web::HTML::NonFetchSchemeNavigationParams const& params) { return params.url; },
+        [&](Web::HTML::NavigationParamsNullOrError const&) { return m_result->failed_url.value_or(m_request.history_entry.url); });
     return m_navigable->refuses_top_level_navigation(final_url, m_request.user_involvement);
 }
 
