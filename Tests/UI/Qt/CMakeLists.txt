@@ -75,8 +75,11 @@ if (LINUX AND NOT ANDROID)
         TestSystemAppearance.cpp
     )
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(WAYLAND_TEST IMPORTED_TARGET wayland-client wayland-scanner wayland-server)
-    if (WAYLAND_TEST_FOUND)
+    pkg_check_modules(WAYLAND_TEST IMPORTED_TARGET wayland-client wayland-server)
+    # Only the program is used. Packaged on its own, it may name an include directory that does not exist, which CMake
+    # refuses in an imported target.
+    pkg_check_modules(WAYLAND_TEST_SCANNER wayland-scanner)
+    if (WAYLAND_TEST_FOUND AND WAYLAND_TEST_SCANNER_FOUND)
         list(APPEND TEST_SOURCES
             TestWaylandOutputScale.cpp
         )
