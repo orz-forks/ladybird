@@ -16,6 +16,7 @@
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
 #include <LibCore/System.h>
+#include <LibCore/Timer.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibHTTP/HeaderList.h>
 #include <LibIPC/Connection.h>
@@ -44,18 +45,23 @@ namespace {
 constexpr auto credentials_variable = "LADYBIRD_PROXY_CREDENTIALS"sv;
 constexpr auto credentials = "_main:7f3a09c4d2b85e6177f0a1c3e5d7092b4c6e8fa0b1d2c3e4f5061728394a5b6c"sv;
 
+// Writes the root that issued the origin's certificate to a file. Returns what has the browser trust it.
+ByteString write_certificate(Test::HeadlessTestEnvironment const& environment)
+{
+    auto path = ByteString::formatted("{}/ca.pem", environment.directory());
+    auto file = MUST(Core::File::open(path, Core::File::OpenMode::Write));
+    MUST(file->write_until_depleted(Test::TestOrigin::ca_certificate().bytes()));
+    return ByteString::formatted("--certificate={}", path);
+}
+
 // The browser, started with the socket of a proxy that leads to an origin it trusts.
 struct ProxiedBrowser {
     explicit ProxiedBrowser(Test::ServesHttp3 serves_http3 = Test::ServesHttp3::No)
         : origin(serves_http3)
     {
-        auto certificate_path = ByteString::formatted("{}/ca.pem", environment.directory());
-        auto certificate_file = MUST(Core::File::open(certificate_path, Core::File::OpenMode::Write));
-        MUST(certificate_file->write_until_depleted(Test::TestOrigin::ca_certificate().bytes()));
-
         MUST(Core::Environment::set(credentials_variable, credentials, Core::Environment::Overwrite::Yes));
         proxy_argument = ByteString::formatted("--proxy-socket={}", proxy.path());
-        certificate_argument = ByteString::formatted("--certificate={}", certificate_path);
+        certificate_argument = write_certificate(environment);
         Array arguments { proxy_argument.view(), certificate_argument.view() };
         application = MUST(environment.create_application(arguments));
     }
@@ -65,6 +71,22 @@ struct ProxiedBrowser {
     Test::TestProxy proxy { environment.directory(), origin.tcp_port(), origin.udp_port() };
     // The application keeps views of its arguments.
     ByteString proxy_argument;
+    ByteString certificate_argument;
+    OwnPtr<Test::HeadlessApplication> application;
+};
+
+// The browser, which reaches the origin by itself. Names under "test" are this machine for it.
+struct DirectBrowser {
+    explicit DirectBrowser(Test::ServesHttp3 serves_http3)
+        : origin(serves_http3)
+    {
+        certificate_argument = write_certificate(environment);
+        Array arguments { certificate_argument.view() };
+        application = MUST(environment.create_application(arguments));
+    }
+
+    Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+    Test::TestOrigin origin;
     ByteString certificate_argument;
     OwnPtr<Test::HeadlessApplication> application;
 };
@@ -80,27 +102,68 @@ struct Response {
     Requests::RequestTimingInfo timing {};
 };
 
-Response fetch(WebView::RequestServerInstance& instance, ByteString const& method, StringView body, Connection connection)
+// Like Test::spin_until(), for a condition that changes without the event loop hearing of it.
+bool poll_until(Function<bool()> condition, AK::Duration timeout = AK::Duration::from_seconds(10))
 {
-    auto headers = HTTP::HeaderList::create();
-    if (connection == Connection::Close)
-        headers->append(HTTP::Header { "Connection"sv, "close"sv });
+    auto timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(5), [] { });
+    timer->start();
+    return Test::spin_until(move(condition), timeout);
+}
 
-    auto url = URL::Parser::basic_parse("https://device.test/"sv).release_value();
-    auto request = instance.ui_client().start_request(method, url, HTTP::Cookie::SameSiteContext::same_site(), *headers, body.bytes());
-    VERIFY(request);
+constexpr auto proxied_url = "https://device.test/"sv;
 
-    Response response { .error = Requests::NetworkError::CanceledByEmbedder };
-    bool finished = false;
-    request->set_buffered_request_finished_callback([&](u64, Requests::RequestTimingInfo const& timing, Optional<Requests::NetworkError> const& error, NonnullRefPtr<HTTP::HeaderList>, Optional<u32>, Optional<String>, Requests::CacheState, Core::ImmutableBytes payload) {
-        response = { .error = error, .body = ByteString { payload.bytes() }, .timing = timing };
-        finished = true;
-    });
-    if (!Test::spin_until([&] { return finished; })) {
-        FAIL("The request did not finish in time"sv);
-        request->stop();
+// A request that a test does something about while it is under way.
+struct PendingRequest {
+    AK_MAKE_NONCOPYABLE(PendingRequest);
+    AK_MAKE_NONMOVABLE(PendingRequest);
+
+public:
+    PendingRequest(WebView::RequestServerInstance& instance, ByteString const& method, StringView body = {}, Connection connection = Connection::KeepAlive, StringView url = proxied_url)
+    {
+        auto headers = HTTP::HeaderList::create();
+        if (connection == Connection::Close)
+            headers->append(HTTP::Header { "Connection"sv, "close"sv });
+
+        request = instance.ui_client().start_request(method, URL::Parser::basic_parse(url).release_value(), HTTP::Cookie::SameSiteContext::same_site(), *headers, body.bytes());
+        VERIFY(request);
+        request->set_unbuffered_request_callbacks(
+            [](auto, auto, auto const&, auto) { },
+            [this](Requests::ResponseData data) {
+                response.body = ByteString::formatted("{}{}", response.body, StringView { data.bytes() });
+            },
+            [](auto) { },
+            [this](u64, Requests::RequestTimingInfo const& timing, Optional<Requests::NetworkError> error) {
+                response.error = error;
+                response.timing = timing;
+                is_finished = true;
+            });
     }
-    return response;
+
+    ~PendingRequest()
+    {
+        if (!is_finished)
+            request->stop();
+    }
+
+    // Returns what came of the response, and fails the test if that takes too long.
+    Response const& wait_until_finished(AK::Duration timeout = AK::Duration::from_seconds(10))
+    {
+        if (!Test::spin_until([&] { return is_finished; }, timeout)) {
+            FAIL("The request did not finish in time"sv);
+            response.error = Requests::NetworkError::CanceledByEmbedder;
+        }
+        return response;
+    }
+
+    RefPtr<Requests::Request> request;
+    Response response;
+    bool is_finished { false };
+};
+
+Response fetch(WebView::RequestServerInstance& instance, ByteString const& method, StringView body, Connection connection, StringView url = proxied_url)
+{
+    PendingRequest request { instance, method, body, connection, url };
+    return request.wait_until_finished();
 }
 
 // Returns whether the origin answered, and fails the test with what went wrong if not.
@@ -120,6 +183,35 @@ void expect_answer_over_http3(Response const& response)
         FAIL(Requests::network_error_to_string(*response.error));
     EXPECT_EQ(response.body, "h3"sv);
     EXPECT(response.timing.http_version_alpn_identifier == Requests::ALPNHttpVersion::Http3);
+}
+
+// Runs the test with a browser that has reached its origin over HTTP/3, so that what comes next uses that connection.
+// The origin has got one request over TCP by then, and one over HTTP/3.
+template<typename Browser, typename Callback>
+void run_with_http3_connection(Callback test)
+{
+    // NB: A RequestServer gives HTTP/3 two seconds to connect, which a busy machine may not make, and then leaves it
+    //     alone for minutes. A new browser tries it again.
+    static constexpr int attempt_count = 3;
+    for (int attempt = 1; attempt <= attempt_count; ++attempt) {
+        Browser browser { Test::ServesHttp3::Yes };
+        auto instance = MUST(WebView::Application::request_server_manager().browser_instance(WebView::Application::default_session()));
+        // NB: The proxy leads to the origin whatever the port, but nothing else does.
+        auto url = ByteString::formatted("https://device.test:{}/", browser.origin.tcp_port());
+        if (!expect_answer_of_origin(fetch(*instance, "GET", {}, Connection::Close, url)))
+            return;
+        auto response = fetch(*instance, "GET", {}, Connection::KeepAlive, url);
+        if (response.body == "h1"sv && attempt < attempt_count)
+            continue;
+
+        expect_answer_over_http3(response);
+        if (response.body != "h3"sv)
+            return;
+        EXPECT_EQ(browser.origin.tcp_requests().size(), 1u);
+        EXPECT_EQ(browser.origin.http3_server().received_requests(), 1u);
+        test(browser, *instance, url);
+        return;
+    }
 }
 
 pid_t process_of(WebView::RequestServerInstance& instance)
@@ -382,6 +474,98 @@ TEST_CASE(proxy_socket_falls_back_from_http3)
         EXPECT(seen[1].is_udp);
         EXPECT(!seen[2].is_udp);
         EXPECT_EQ(browser.origin.http3_connections(), 0u);
+    }
+}
+
+// As when the user switches HTTP/3 off, while nothing uses the connection.
+TEST_CASE(proxy_socket_sends_a_post_over_tcp_after_an_idle_udp_tunnel_closed)
+{
+    for (auto tunnel_end : { Test::TestProxy::TunnelEnd::Reset, Test::TestProxy::TunnelEnd::Clean }) {
+        run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+            browser.proxy.udp_tunnel_end.store(tunnel_end);
+            browser.proxy.refuses_udp.store(true);
+            browser.proxy.close_udp_tunnels();
+            EXPECT(poll_until([&] { return browser.proxy.open_udp_tunnels() == 0; }));
+
+            expect_answer_of_origin(fetch(instance, "POST", "body"sv, Connection::KeepAlive, url));
+            EXPECT_EQ(browser.origin.tcp_requests(), (Vector<ByteString> { "GET"sv, "POST"sv }));
+            EXPECT_EQ(browser.origin.http3_server().received_requests(), 1u);
+        });
+    }
+}
+
+// A server may have acted on a request that it did not answer. Only one that has the same effect the second time is sent
+// again.
+TEST_CASE(proxy_socket_does_not_repeat_a_post_that_was_sent)
+{
+    for (auto uses_new_connection : { false, true }) {
+        for (auto method : { "GET"sv, "PUT"sv, "POST"sv }) {
+            run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+                auto& http3_server = browser.origin.http3_server();
+                if (uses_new_connection) {
+                    browser.proxy.close_udp_tunnels();
+                    EXPECT(poll_until([&] { return browser.proxy.open_udp_tunnels() == 0; }));
+                }
+
+                http3_server.set_answer(Test::Http3Answer::None);
+                PendingRequest request { instance, method, method == "GET"sv ? ""sv : "body"sv, Connection::KeepAlive, url };
+                EXPECT(poll_until([&] { return http3_server.received_requests() == 2; }));
+                EXPECT_EQ(http3_server.accepted_connections(), uses_new_connection ? 2u : 1u);
+
+                // NB: libcurl would send any of them again by itself over a new tunnel.
+                browser.proxy.refuses_udp.store(true);
+                browser.proxy.close_udp_tunnels();
+                auto const& response = request.wait_until_finished();
+                Vector<ByteString> expected_tcp_requests { "GET"sv };
+                if (method == "POST"sv) {
+                    EXPECT(response.error.has_value());
+                } else {
+                    expect_answer_of_origin(response);
+                    expected_tcp_requests.append(method);
+                }
+                EXPECT_EQ(browser.origin.tcp_requests(), expected_tcp_requests);
+                EXPECT_EQ(http3_server.received_requests(), 2u);
+            });
+        }
+    }
+}
+
+TEST_CASE(proxy_socket_does_not_repeat_a_request_with_an_answer)
+{
+    run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+        auto& http3_server = browser.origin.http3_server();
+        // NB: All that comes of this answer is the status.
+        http3_server.set_answer(Test::Http3Answer::Part, {});
+        PendingRequest request { instance, "GET", {}, Connection::KeepAlive, url };
+        EXPECT(poll_until([&] { return http3_server.received_requests() == 2; }));
+        // Once this answer is there, so is the one before it.
+        http3_server.set_answer(Test::Http3Answer::Whole);
+        expect_answer_over_http3(fetch(instance, "GET", {}, Connection::KeepAlive, url));
+
+        browser.proxy.refuses_udp.store(true);
+        browser.proxy.close_udp_tunnels();
+        EXPECT(request.wait_until_finished().error.has_value());
+        EXPECT_EQ(browser.origin.tcp_requests(), (Vector<ByteString> { "GET"sv }));
+    });
+}
+
+// As above, where a server ends the connection as it goes away.
+TEST_CASE(without_a_proxy_socket_a_post_that_was_sent_is_not_repeated_either)
+{
+    for (auto method : { "GET"sv, "POST"sv }) {
+        run_with_http3_connection<DirectBrowser>([&](DirectBrowser& browser, auto& instance, StringView url) {
+            auto& http3_server = browser.origin.http3_server();
+            http3_server.set_answer(Test::Http3Answer::HangUp);
+            auto response = fetch(instance, method, method == "POST"sv ? "body"sv : ""sv, Connection::KeepAlive, url);
+            if (method == "GET"sv) {
+                expect_answer_of_origin(response);
+                EXPECT_EQ(browser.origin.tcp_requests(), (Vector<ByteString> { "GET"sv, "GET"sv }));
+            } else {
+                EXPECT(response.error.has_value());
+                EXPECT_EQ(browser.origin.tcp_requests(), (Vector<ByteString> { "GET"sv }));
+            }
+            EXPECT_EQ(http3_server.received_requests(), 2u);
+        });
     }
 }
 

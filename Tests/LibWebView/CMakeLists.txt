@@ -357,7 +357,7 @@ if (NOT WIN32)
     set_tests_properties(TestSystemColorTheme PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
 endif()
 if (LINUX)
-    add_test(NAME TestProxySocket COMMAND TestLibWebView "proxy_socket*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME TestProxySocket COMMAND TestLibWebView "*proxy_socket*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(TestProxySocket PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
 endif()
 

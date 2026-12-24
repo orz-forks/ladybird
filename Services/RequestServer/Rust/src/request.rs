@@ -852,9 +852,10 @@ const CROSS_SITE_CONTEXT: HTTP_Cookie_SameSiteContext = HTTP_Cookie_SameSiteCont
     is_safe_method: false,
 };
 
-/// Whether a request with this method can be sent again without repeating a side effect on the server.
-fn is_safe_method(method: &[u8]) -> bool {
-    [b"GET".as_slice(), b"HEAD", b"OPTIONS"].contains(&method)
+/// Whether a request with this method has the same effect on the server however often it is sent.
+// https://www.rfc-editor.org/rfc/rfc9110#section-9.2.2
+fn is_idempotent_method(method: &[u8]) -> bool {
+    [b"GET".as_slice(), b"HEAD", b"OPTIONS", b"TRACE", b"PUT", b"DELETE"].contains(&method)
 }
 
 /// Brackets an IPv6 address for a `CURLOPT_CONNECT_TO` entry, so that its colons don't read as port separators.
@@ -2321,25 +2322,26 @@ impl Request {
         if self.alternative_service.is_none() || curl_result_code == CURLE_OK {
             return false;
         }
+        // NB: A response without any header fields still has a status line.
         if self.sent_response_headers_to_client
             || self.bytes_transferred_to_client > 0
+            || !self.http_version.is_empty()
             || !self.response_headers.is_empty()
         {
             return false;
         }
-
-        // Retrying before the handshake completes cannot repeat server-side effects.
-        if !is_safe_method(&self.method) {
-            let handshake_time = self
-                .easy
-                .as_ref()
-                .and_then(|easy| easy.offset_info(CURLINFO_APPCONNECT_TIME_T));
-            if handshake_time != Some(0) {
-                return false;
-            }
+        if is_idempotent_method(&self.method) {
+            return true;
         }
 
-        true
+        // The server cannot have acted on a request that was never sent. libcurl has no time for sending it until a
+        // connection takes it, and keeps the time from then on, even while it tries again by itself.
+        // NB: The time of the TLS handshake does not tell, as there is none on a connection that is used again.
+        let sending_time = self
+            .easy
+            .as_ref()
+            .and_then(|easy| easy.offset_info(CURLINFO_PRETRANSFER_TIME_T));
+        sending_time == Some(0)
     }
 
     fn should_retry_after_fetching_aia_intermediate(&self, curl_result_code: c_int) -> bool {
