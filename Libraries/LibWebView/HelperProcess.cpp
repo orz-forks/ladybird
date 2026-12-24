@@ -703,6 +703,7 @@ void apply_session_network_settings(Requests::RequestControlClient& client, Brow
         client.async_set_proxy_credentials(session.proxy_credentials());
     else
         client.async_set_proxy_configuration(session.proxy_configuration());
+    client.async_set_http2_enabled(session.http2_enabled());
 }
 
 // The files that a resource map has a RequestServer answer requests from, which its sandbox has to let it read. The

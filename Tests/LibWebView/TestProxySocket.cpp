@@ -425,6 +425,39 @@ TEST_CASE(proxy_socket_keeps_the_dns_settings_in_the_browser)
     EXPECT_EQ(message->message_name(), "RequestServerControl::SetProxyCredentials"sv);
 }
 
+// Only the RequestServer sees which version of HTTP a request uses, so it needs to know whatever the proxy is.
+TEST_CASE(proxy_socket_or_not_the_session_decides_about_http2)
+{
+    auto expect_http2_setting = [] {
+        auto pair = MUST(IPC::Transport::create_paired());
+        auto client = make_ref_counted<Requests::RequestControlClient>(move(pair.local));
+        auto request_server = MUST(pair.remote_handle.create_transport());
+        WebView::apply_session_network_settings(*client, WebView::Application::default_session());
+
+        using SetHttp2Enabled = Messages::RequestServerControl::SetHttp2Enabled;
+        Optional<bool> enabled;
+        request_server->set_up_read_hook([] { });
+        Test::spin_until([&] {
+            (void)request_server->read_as_many_messages_as_possible_without_blocking([&](IPC::Transport::Message&& bytes) {
+                auto message = MUST(RequestServerControlEndpoint::decode_message(bytes.bytes.bytes(), bytes.attachments));
+                if (message->message_id() == SetHttp2Enabled::static_message_id())
+                    enabled = static_cast<SetHttp2Enabled const&>(*message).enabled();
+            });
+            return enabled.has_value();
+        });
+        EXPECT_EQ(enabled, WebView::Application::default_session().http2_enabled());
+    };
+
+    {
+        ProxiedBrowser browser;
+        expect_http2_setting();
+    }
+    {
+        DirectBrowser browser { Test::ServesHttp3::No };
+        expect_http2_setting();
+    }
+}
+
 TEST_CASE(proxy_socket_carries_http3)
 {
     // NB: A RequestServer gives HTTP/3 two seconds to connect, which a busy machine may not make, and then leaves it
