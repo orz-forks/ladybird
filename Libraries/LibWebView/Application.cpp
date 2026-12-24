@@ -725,6 +725,9 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
         static constexpr size_t socket_address_path_size = 108;
         if (!LexicalPath::is_absolute_path(*proxy_socket) || proxy_socket->length() >= socket_address_path_size)
             return Error::from_string_literal("--proxy-socket must be an absolute path shorter than 108 bytes");
+        // A PAC script sends requests to proxies of its own choosing, or to none.
+        if (proxy_autoconfig_url.has_value())
+            return Error::from_string_literal("--proxy-autoconfig-url cannot be used with --proxy-socket");
     }
 
     browser_options = {

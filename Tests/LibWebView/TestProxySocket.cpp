@@ -11,6 +11,7 @@
 #include <AK/Base64.h>
 #include <AK/HashTable.h>
 #include <AK/OwnPtr.h>
+#include <AK/ScopeGuard.h>
 #include <AK/Utf16String.h>
 #include <LibCore/DirIterator.h>
 #include <LibCore/Directory.h>
@@ -501,6 +502,50 @@ TEST_CASE(proxy_socket_requests_of_ordinary_and_private_sessions_go_by_the_same_
 
     for (size_t i = 0; i < instances.size(); ++i)
         EXPECT_EQ(process_of(*instances[i]), processes[i]);
+}
+
+TEST_CASE(proxy_socket_options_that_do_not_fit_are_refused)
+{
+    auto error_with = [](Vector<ByteString> const& options) -> Optional<ByteString> {
+        Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+        Vector<StringView> arguments;
+        for (auto const& option : options)
+            arguments.append(option);
+        auto application = environment.create_application(arguments);
+        return application.is_error() ? application.error().string_literal().to_byte_string() : Optional<ByteString> {};
+    };
+    auto with_path_length = [](size_t length) {
+        return ByteString::formatted("--proxy-socket=/{}", ByteString::repeated('a', length - 1));
+    };
+    auto has_no_address = "--proxy-socket must be an absolute path shorter than 108 bytes"sv;
+    EXPECT_EQ(error_with({ "--proxy-socket=proxy.sock" }), has_no_address);
+    EXPECT_EQ(error_with({ with_path_length(108) }), has_no_address);
+    EXPECT(!error_with({ with_path_length(107) }).has_value());
+
+    // The script would choose the proxy for each request.
+    EXPECT_EQ(error_with({ "--proxy-socket=/nonexistent/proxy.sock", "--proxy-autoconfig-url=http://127.0.0.1:1/proxy.pac" }),
+        "--proxy-autoconfig-url cannot be used with --proxy-socket"sv);
+}
+
+// The variables stay for the native applications of extensions, which reach the network by themselves.
+TEST_CASE(proxy_socket_goes_before_the_proxies_of_the_environment)
+{
+    static constexpr auto variable = "http_proxy"sv;
+    static constexpr auto elsewhere = "http://127.0.0.1:1"sv;
+    MUST(Core::Environment::set(variable, elsewhere, Core::Environment::Overwrite::Yes));
+    ScopeGuard forget_variable = [] { MUST(Core::Environment::unset(variable)); };
+
+    ProxiedBrowser browser;
+    EXPECT(WebView::Application::request_server_options().proxy_configuration.is_empty());
+    EXPECT_EQ(Core::Environment::get(variable), elsewhere);
+
+    auto password = credentials.substring_view(credentials.find(':').value() + 1);
+    for (auto type : { WebView::ProcessType::RequestServer, WebView::ProcessType::WebContent, WebView::ProcessType::WebRTCClient }) {
+        for (auto const& entry : WebView::Process::helper_process_environment(type)) {
+            EXPECT(!entry.contains(password));
+            EXPECT(!entry.contains(elsewhere));
+        }
+    }
 }
 
 TEST_CASE(proxy_socket_credentials_have_to_be_whole)
