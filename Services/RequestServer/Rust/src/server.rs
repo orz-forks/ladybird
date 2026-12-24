@@ -480,11 +480,10 @@ impl Server {
             .collect()
     }
 
-    /// Ends the requests whose HTTP/3 connection was in a tunnel that the proxy closed, or the one that was making a
-    /// connection there. Returns whether there were any.
-    fn tunnel_closed(&self, socket: curl_socket_t, connecting_transfer: Option<*mut CURL>) -> bool {
+    /// Ends the requests whose HTTP/3 connection was in a tunnel that the proxy closed. Returns whether there were any.
+    fn tunnel_closed(&self, socket: curl_socket_t) -> bool {
         let mut requests = self.requests_with_transfers();
-        requests.retain(|request| request.borrow().uses_http3_tunnel(socket, connecting_transfer));
+        requests.retain(|request| request.borrow().uses_http3_tunnel(socket));
         for request in &requests {
             request.borrow_mut().tunnel_closed();
         }
@@ -542,10 +541,8 @@ impl Server {
             }
         });
         let weak_server = self.this.clone();
-        multi.set_on_tunnel_closed(move |socket, connecting_transfer| {
-            weak_server
-                .upgrade()
-                .is_some_and(|server| server.tunnel_closed(socket, connecting_transfer))
+        multi.set_on_tunnel_closed(move |socket| {
+            weak_server.upgrade().is_some_and(|server| server.tunnel_closed(socket))
         });
         Some(multi)
     }

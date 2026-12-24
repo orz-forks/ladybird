@@ -54,13 +54,10 @@ struct CallbackState {
     /// The sockets of the HTTP/2 connections that are open in the pool of the multi handle, and the origin, as host
     /// and port, that each of them is to.
     http2_connections: RefCell<HashMap<curl_socket_t, (String, u16)>>,
-    /// The transfer that libcurl named when it last asked to have a socket watched, with a proxy socket. That is the only
-    /// sign of which transfer a connection is being made for, as that has no active socket until there is one.
-    transfers_of_watched_sockets: RefCell<HashMap<curl_socket_t, *mut CURL>>,
 }
 
 type OnDone = Rc<dyn Fn(&[(*mut CURL, c_int)])>;
-type OnTunnelClosed = Rc<dyn Fn(curl_socket_t, Option<*mut CURL>) -> bool>;
+type OnTunnelClosed = Rc<dyn Fn(curl_socket_t) -> bool>;
 
 /// How often libcurl may try a socket that the proxy has closed while it still waits for something on it.
 const CLOSED_SOCKET_INTERVAL: Duration = Duration::from_millis(50);
@@ -72,8 +69,8 @@ pub struct Multi {
     timer: RefCell<Option<JoinHandle<()>>>,
     /// Called with every transfer that libcurl reports as done in one pass, and their results.
     on_done: RefCell<Option<OnDone>>,
-    /// Called with the socket of a tunnel that the proxy closed, and with the transfer that uses it if that is still
-    /// connecting, to end what libcurl would not. Returns whether there was any of that.
+    /// Called with the socket of a tunnel that the proxy closed, to end what libcurl would not. Returns whether there
+    /// was any of that.
     on_tunnel_closed: RefCell<Option<OnTunnelClosed>>,
     /// See `ConnectionPolicy`.
     idle_timeout: Option<Duration>,
@@ -86,7 +83,7 @@ pub struct Multi {
 }
 
 unsafe extern "C" fn on_socket(
-    easy: *mut CURL,
+    _: *mut CURL,
     socket: curl_socket_t,
     what: c_int,
     user_data: *mut c_void,
@@ -95,9 +92,6 @@ unsafe extern "C" fn on_socket(
     // SAFETY: The multi handle passes the callback state that it keeps alive.
     let state = unsafe { &*user_data.cast::<CallbackState>() };
     state.socket_updates.borrow_mut().push((socket, what));
-    if state.proxy_socket.is_some() {
-        state.transfers_of_watched_sockets.borrow_mut().insert(socket, easy);
-    }
     0
 }
 
@@ -131,7 +125,6 @@ unsafe extern "C" fn on_close_socket(user_data: *mut c_void, socket: curl_socket
     //         connections keep the pointer, and they are all closed by the time the multi handle is cleaned up.
     let state = unsafe { &*user_data.cast::<CallbackState>() };
     state.http2_connections.borrow_mut().remove(&socket);
-    state.transfers_of_watched_sockets.borrow_mut().remove(&socket);
     // SAFETY: libcurl asks for a socket of its own to be closed, and does not use it after this.
     unsafe { socket::close_raw(socket) };
     0
@@ -542,7 +535,7 @@ impl Multi {
     }
 
     /// Only a multi handle with a proxy socket calls this back.
-    pub fn set_on_tunnel_closed(&self, on_tunnel_closed: impl Fn(curl_socket_t, Option<*mut CURL>) -> bool + 'static) {
+    pub fn set_on_tunnel_closed(&self, on_tunnel_closed: impl Fn(curl_socket_t) -> bool + 'static) {
         *self.on_tunnel_closed.borrow_mut() = Some(Rc::new(on_tunnel_closed));
     }
 
@@ -613,11 +606,6 @@ impl Multi {
         // SAFETY: Both handles are alive.
         let result = unsafe { curl_multi_remove_handle(self.handle, easy.as_ptr()) };
         assert_eq!(result, CURLM_OK, "libcurl removes an easy handle");
-        // NB: A later handle may have the same address.
-        self.callback_state
-            .transfers_of_watched_sockets
-            .borrow_mut()
-            .retain(|_, transfer| *transfer != easy.as_ptr());
         self.note_transfer_started_or_ended();
         self.update_watches();
     }
@@ -782,7 +770,8 @@ impl Multi {
             //     the others are left with an end like that. So once libcurl had two calls to take what arrived last,
             //     whatever is still in the tunnel ends here.
             // NB: libcurl may have closed the socket in the last call, and opened another one with the same number. This
-            //     task was aborted then, and does not get past the await above.
+            //     task was aborted then, and ended where it yields or sleeps below. The await above would not have
+            //     stopped it, as it returns at once for a socket that is closed.
             let is_closed =
                 multi.callback_state.proxy_socket.is_some() && (ready.is_read_closed() || ready.is_write_closed());
             if is_closed && idle_calls >= 2 && multi.tunnel_closed(socket) {
@@ -828,13 +817,7 @@ impl Multi {
     /// Tells whoever has transfers over a tunnel that the proxy closed it. Returns whether that ended any of them.
     fn tunnel_closed(&self, socket: curl_socket_t) -> bool {
         let on_tunnel_closed = self.on_tunnel_closed.borrow().clone();
-        let transfer = self
-            .callback_state
-            .transfers_of_watched_sockets
-            .borrow()
-            .get(&socket)
-            .copied();
-        on_tunnel_closed.is_some_and(|on_tunnel_closed| on_tunnel_closed(socket, transfer))
+        on_tunnel_closed.is_some_and(|on_tunnel_closed| on_tunnel_closed(socket))
     }
 
     fn report_done_transfers(&self) {

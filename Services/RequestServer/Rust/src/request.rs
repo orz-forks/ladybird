@@ -2119,18 +2119,14 @@ impl Request {
         }
     }
 
-    /// Whether the transfer of the request is under way over HTTP/3, in the tunnel that has this socket. It may still be
-    /// connecting there, if it is `connecting_transfer`.
-    pub fn uses_http3_tunnel(&self, socket: curl_socket_t, connecting_transfer: Option<*mut CURL>) -> bool {
+    /// Whether the transfer of the request is under way over HTTP/3, in the tunnel that has this socket.
+    // NB: This says no for a transfer that is still connecting, which has no socket yet. libcurl does notice when a tunnel
+    //     breaks off then, and only the one transfer is told of it.
+    pub fn uses_http3_tunnel(&self, socket: curl_socket_t) -> bool {
         // NB: A transfer that is over still has the socket of its connection while others use that.
-        let Some(easy) = self.easy.as_ref().filter(|_| self.is_transfer_running) else {
-            return false;
-        };
-        self.alternative_service.is_some()
-            && match easy.active_socket() {
-                Some(active_socket) => active_socket == socket,
-                None => connecting_transfer == Some(easy.as_ptr()),
-            }
+        self.is_transfer_running
+            && self.alternative_service.is_some()
+            && self.easy.as_ref().and_then(|easy| easy.active_socket()) == Some(socket)
     }
 
     /// Fails the transfer, as the proxy closed the tunnel that it was in.
