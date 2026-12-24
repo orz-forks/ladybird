@@ -451,8 +451,9 @@ impl Server {
         false
     }
 
-    /// Ends the requests whose HTTP/3 connection was in a tunnel that the proxy closed. Returns whether there were any.
-    fn tunnel_closed(&self, socket: curl_socket_t) -> bool {
+    /// Ends the requests whose HTTP/3 connection was in a tunnel that the proxy closed, or the one that was making a
+    /// connection there. Returns whether there were any.
+    fn tunnel_closed(&self, socket: curl_socket_t, connecting_transfer: Option<*mut CURL>) -> bool {
         // NB: Ending a request may start another transfer.
         let requests: Vec<RequestRef> = self
             .transfers
@@ -462,7 +463,7 @@ impl Server {
                 Transfer::Request(request) => request.upgrade(),
                 Transfer::AiaFetch(_) | Transfer::WebSocket(_) => None,
             })
-            .filter(|request| request.borrow().uses_http3_tunnel(socket))
+            .filter(|request| request.borrow().uses_http3_tunnel(socket, connecting_transfer))
             .collect();
         for request in &requests {
             request.borrow_mut().tunnel_closed();
@@ -516,8 +517,10 @@ impl Server {
             }
         });
         let weak_server = self.this.clone();
-        multi.set_on_tunnel_closed(move |socket| {
-            weak_server.upgrade().is_some_and(|server| server.tunnel_closed(socket))
+        multi.set_on_tunnel_closed(move |socket, connecting_transfer| {
+            weak_server
+                .upgrade()
+                .is_some_and(|server| server.tunnel_closed(socket, connecting_transfer))
         });
         Some(multi)
     }

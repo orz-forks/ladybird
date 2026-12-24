@@ -492,6 +492,33 @@ TEST_CASE(proxy_socket_falls_back_from_http3)
     }
 }
 
+// The proxy cannot know that a UDP port is closed before something is sent there, so it makes a tunnel, and closes it as
+// the server is connected to.
+TEST_CASE(proxy_socket_falls_back_from_a_closed_udp_port_at_once)
+{
+    for (auto tunnel_end : { Test::TestProxy::TunnelEnd::Reset, Test::TestProxy::TunnelEnd::Clean }) {
+        for (auto method : { "GET"sv, "POST"sv }) {
+            ProxiedBrowser browser { Test::ServesHttp3::OnClosedPort };
+            browser.proxy.udp_tunnel_end.store(tunnel_end);
+            auto instance = TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(WebView::Application::default_session()));
+            if (!expect_answer_of_origin(fetch(*instance, "GET", {}, Connection::Close)))
+                return;
+
+            auto start = MonotonicTime::now();
+            expect_answer_of_origin(fetch(*instance, method, method == "POST"sv ? "body"sv : ""sv, Connection::KeepAlive));
+            auto duration = MonotonicTime::now() - start;
+            if (duration >= AK::Duration::from_milliseconds(700))
+                FAIL(ByteString::formatted("The request took {} ms", duration.to_milliseconds()));
+
+            EXPECT_EQ(browser.origin.tcp_requests(), (Vector<ByteString> { "GET"sv, method }));
+            auto seen = browser.proxy.seen();
+            EXPECT_EQ(seen.size(), 3u);
+            if (seen.size() == 3)
+                EXPECT(!seen[0].is_udp && seen[1].is_udp && !seen[2].is_udp);
+        }
+    }
+}
+
 // As when the user switches HTTP/3 off, while nothing uses the connection.
 TEST_CASE(proxy_socket_sends_a_post_over_tcp_after_an_idle_udp_tunnel_closed)
 {
@@ -649,8 +676,8 @@ TEST_CASE(proxy_socket_ends_requests_of_a_closed_udp_tunnel)
             expect_answer_over_http3(fetch(instance, "GET", {}, Connection::KeepAlive, url));
             wait_for(AK::Duration::from_seconds(1));
             auto cpu_time = cpu_time_of(pid) - cpu_time_before;
-            outln("The RequestServer used {} ms", cpu_time.to_milliseconds());
-            EXPECT(cpu_time < AK::Duration::from_milliseconds(200));
+            if (cpu_time >= AK::Duration::from_milliseconds(200))
+                FAIL(ByteString::formatted("The RequestServer was busy for {} ms", cpu_time.to_milliseconds()));
         });
     }
 }
