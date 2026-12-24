@@ -359,6 +359,8 @@ Application::ExitingHelpers::~ExitingHelpers()
 
 Application::~Application()
 {
+    synchronize_site_data();
+
     close_all_extension_popups();
     close_all_extension_sidebars();
 
@@ -2333,6 +2335,23 @@ void Application::for_each_container_session(Function<void(BrowsingSession&)> co
         if (auto session = weak_session.strong_ref())
             callback(*session);
     }
+}
+
+// NB: A session saves the last of its cookies and HSTS policies as it is destroyed, but it may never be: an event that
+//     still waits in the event loop's queue as the loop quits can keep a WebContentClient alive, and that its session.
+//     On a main thread, nothing frees such an event. Any message that arrives from a page along with the request to quit
+//     leaves one behind.
+void Application::synchronize_site_data()
+{
+    Function<void(BrowsingSession&)> synchronize = [](BrowsingSession& session) {
+        if (session.cookie_jar)
+            session.cookie_jar->synchronize();
+        if (session.hsts_store)
+            session.hsts_store->synchronize();
+    };
+    if (m_default_session)
+        synchronize(*m_default_session);
+    for_each_container_session(synchronize);
 }
 
 void Application::set_container_settings(String const& container, ContainerSettings settings)

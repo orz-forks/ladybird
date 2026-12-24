@@ -1012,6 +1012,7 @@ private:
     void set_up_container_session(BrowsingSession&);
     ErrorOr<void> open_container_database(BrowsingSession&, ByteString const& directory);
     void for_each_container_session(Function<void(BrowsingSession&)> const&) const;
+    void synchronize_site_data();
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.
     HashTable<int> m_unrestricted_request_server_clients;

@@ -62,28 +62,7 @@ HSTSStore::HSTSStore(Optional<PersistedStorage> persisted_storage)
 
     m_persisted_storage->synchronization_timer = Core::Timer::create_repeating(
         DATABASE_SYNCHRONIZATION_TIMER,
-        [this]() {
-            // A write that fails, e.g. while another process holds the database's lock, leaves its policy and the ones
-            // not yet written dirty, and the expired policies in the database, for the next synchronization to try
-            // again. Each write would wait out the busy timeout, so this one stops at the first failure.
-            bool write_failed = false;
-            for (auto& [domain, policy] : m_transient_storage.take_dirty_policies()) {
-                if (!write_failed) {
-                    auto result = m_persisted_storage->insert_policy(domain, policy);
-                    if (!result.is_error())
-                        continue;
-                    dbgln("Failed to save HSTS policies: {}", result.error());
-                    write_failed = true;
-                }
-                m_transient_storage.restore_dirty_policy(domain, policy);
-            }
-
-            auto now = m_transient_storage.purge_expired_policies();
-            if (write_failed)
-                return;
-            if (auto result = m_persisted_storage->database->try_execute_statement(m_persisted_storage->statements.delete_expired, {}, now.milliseconds_since_epoch()); result.is_error())
-                dbgln("Failed to delete expired HSTS policies: {}", result.error());
-        });
+        [this]() { synchronize(); });
     m_persisted_storage->synchronization_timer->start();
 }
 
@@ -93,7 +72,34 @@ HSTSStore::~HSTSStore()
         return;
 
     m_persisted_storage->synchronization_timer->stop();
-    m_persisted_storage->synchronization_timer->on_timeout();
+    synchronize();
+}
+
+void HSTSStore::synchronize()
+{
+    if (!m_persisted_storage.has_value())
+        return;
+
+    // A write that fails, e.g. while another process holds the database's lock, leaves its policy and the ones not yet
+    // written dirty, and the expired policies in the database, for the next synchronization to try again. Each write
+    // would wait out the busy timeout, so this one stops at the first failure.
+    bool write_failed = false;
+    for (auto& [domain, policy] : m_transient_storage.take_dirty_policies()) {
+        if (!write_failed) {
+            auto result = m_persisted_storage->insert_policy(domain, policy);
+            if (!result.is_error())
+                continue;
+            dbgln("Failed to save HSTS policies: {}", result.error());
+            write_failed = true;
+        }
+        m_transient_storage.restore_dirty_policy(domain, policy);
+    }
+
+    auto now = m_transient_storage.purge_expired_policies();
+    if (write_failed)
+        return;
+    if (auto result = m_persisted_storage->database->try_execute_statement(m_persisted_storage->statements.delete_expired, {}, now.milliseconds_since_epoch()); result.is_error())
+        dbgln("Failed to delete expired HSTS policies: {}", result.error());
 }
 
 // https://www.rfc-editor.org/rfc/rfc6797#section-8.1

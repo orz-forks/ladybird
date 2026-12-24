@@ -12,7 +12,11 @@
 #include <LibDatabase/Database.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibHTTP/Cookie/ParsedCookie.h>
+#include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CookieJar.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Settings.h>
@@ -106,6 +110,37 @@ TEST_CASE(hsts_store_synchronized_on_destruction)
     auto database = TRY_OR_FAIL(Database::Database::create(database_path, "Ladybird"sv));
     auto hsts_store = TRY_OR_FAIL(WebView::HSTSStore::create(database));
     VERIFY(hsts_store->is_known_hsts_host("example.test"_string));
+}
+
+TEST_CASE(cookies_and_hsts_policies_are_saved_while_a_pending_event_retains_their_session)
+{
+    TestEnvironment environment;
+    auto url = URL::Parser::basic_parse("https://example.test/"sv).release_value();
+    ByteString data_path;
+    {
+        auto app = TRY_OR_FAIL(environment.create_application(false));
+        data_path = app->profile().paths().data;
+
+        auto view = WebView::HeadlessWebView::create(TRY_OR_FAIL(load_test_theme()), { 1000, 700 });
+        // As when a message from the page is still to be handled as the event loop quits.
+        view->page().client().deferred_invoke([] { });
+
+        auto container_session = WebView::Application::session_for_container("work"_string);
+        Core::deferred_invoke([container_session] { });
+
+        for (auto* session : { &view->session(), container_session.ptr() }) {
+            session->cookie_jar->set_cookie(url, HTTP::Cookie::parse_cookie(url, "a=1; Max-Age=3600"sv).release_value(), HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+            session->hsts_store->store_policy("example.test"_string, HTTP::HSTS::ParsedHSTSPolicy { AK::Duration::from_seconds(3600), false });
+        }
+    }
+
+    for (auto const& directory : { data_path, LexicalPath::join(data_path, "Containers"sv, "work"sv).string() }) {
+        auto database = TRY_OR_FAIL(Database::Database::create(directory, "Ladybird"sv));
+        auto cookie_jar = TRY_OR_FAIL(WebView::CookieJar::create(database));
+        EXPECT(cookie_jar->get_named_cookie(url, "a"sv).has_value());
+        auto hsts_store = TRY_OR_FAIL(WebView::HSTSStore::create(database));
+        EXPECT(hsts_store->is_known_hsts_host("example.test"sv));
+    }
 }
 
 TEST_CASE(closing_a_page_drops_its_web_ui)

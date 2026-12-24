@@ -170,28 +170,7 @@ CookieJar::CookieJar(Optional<PersistedStorage> persisted_storage)
 
     m_persisted_storage->synchronization_timer = Core::Timer::create_repeating(
         DATABASE_SYNCHRONIZATION_TIMER,
-        [this]() {
-            // A write that fails, e.g. while another process holds the database's lock, leaves its cookie and the ones
-            // not yet written dirty, and the expired cookies in the database, for the next synchronization to try
-            // again. Each write would wait out the busy timeout, so this one stops at the first failure.
-            bool write_failed = !m_persisted_storage->discard_previous_session_cookies_if_needed();
-            for (auto& [key, cookie] : m_transient_storage.take_dirty_cookies()) {
-                if (!write_failed) {
-                    auto result = m_persisted_storage->insert_cookie(cookie);
-                    if (!result.is_error())
-                        continue;
-                    dbgln("Failed to save cookies: {}", result.error());
-                    write_failed = true;
-                }
-                m_transient_storage.restore_dirty_cookie(move(key), move(cookie));
-            }
-
-            auto now = m_transient_storage.purge_expired_cookies();
-            if (write_failed)
-                return;
-            if (auto result = m_persisted_storage->database->try_execute_statement(m_persisted_storage->statements.expire_cookie, {}, now); result.is_error())
-                dbgln("Failed to delete expired cookies: {}", result.error());
-        });
+        [this]() { synchronize(); });
     m_persisted_storage->synchronization_timer->start();
 }
 
@@ -204,7 +183,34 @@ CookieJar::~CookieJar()
         return;
 
     m_persisted_storage->synchronization_timer->stop();
-    m_persisted_storage->synchronization_timer->on_timeout();
+    synchronize();
+}
+
+void CookieJar::synchronize()
+{
+    if (!m_persisted_storage.has_value())
+        return;
+
+    // A write that fails, e.g. while another process holds the database's lock, leaves its cookie and the ones not yet
+    // written dirty, and the expired cookies in the database, for the next synchronization to try again. Each write
+    // would wait out the busy timeout, so this one stops at the first failure.
+    bool write_failed = !m_persisted_storage->discard_previous_session_cookies_if_needed();
+    for (auto& [key, cookie] : m_transient_storage.take_dirty_cookies()) {
+        if (!write_failed) {
+            auto result = m_persisted_storage->insert_cookie(cookie);
+            if (!result.is_error())
+                continue;
+            dbgln("Failed to save cookies: {}", result.error());
+            write_failed = true;
+        }
+        m_transient_storage.restore_dirty_cookie(move(key), move(cookie));
+    }
+
+    auto now = m_transient_storage.purge_expired_cookies();
+    if (write_failed)
+        return;
+    if (auto result = m_persisted_storage->database->try_execute_statement(m_persisted_storage->statements.expire_cookie, {}, now); result.is_error())
+        dbgln("Failed to delete expired cookies: {}", result.error());
 }
 
 // https://datatracker.ietf.org/doc/html/draft-ietf-httpbis-rfc6265bis-22#section-5.8.3

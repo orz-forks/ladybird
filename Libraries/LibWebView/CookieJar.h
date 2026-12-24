@@ -69,6 +69,10 @@ public:
 
     ~CookieJar();
 
+    // Writes the changes since the last synchronization to the database, if the jar has one. This otherwise happens every
+    // 30 seconds and on destruction.
+    void synchronize();
+
     // A context of nothing stands for a first-party context, as for the UI process's own requests. A third-party context
     // only uses the cookies set in a third-party context under the same top-level site. See HTTP::Cookie::PartitionContext.
     String get_cookie(URL::URL const& url, HTTP::Cookie::Source source, Optional<HTTP::Cookie::PartitionContext> const&, HTTP::Cookie::SameSiteContext);

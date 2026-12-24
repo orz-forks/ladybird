@@ -27,6 +27,10 @@ public:
 
     ~HSTSStore();
 
+    // Writes the changes since the last synchronization to the database, if the store has one. This otherwise happens
+    // every 30 seconds and on destruction.
+    void synchronize();
+
     // https://www.rfc-editor.org/rfc/rfc6797#section-8.1
     void store_policy(String const& domain, HTTP::HSTS::ParsedHSTSPolicy const& policy);
 
