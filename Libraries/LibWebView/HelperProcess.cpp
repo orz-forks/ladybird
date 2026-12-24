@@ -797,8 +797,8 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
         return move(process);
     }));
 
-    // NB: The RequestServer asks for no lookups with a proxy socket. One that was broken into could still have its names
-    //     looked up here, as its sandbox does not end what the Browser does for it.
+    // NB: The RequestServer asks for no lookups with a proxy socket. Its sandbox could not keep one that was broken into
+    //     from asking, so the Browser refuses to make them.
     if (Application::uses_proxy_socket())
         client->refuse_system_name_lookups();
 

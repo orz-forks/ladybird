@@ -701,19 +701,15 @@ impl Multi {
         }
     }
 
-    fn time_curl_call(&self, label: &str, call: impl FnOnce() -> c_int) -> c_int {
-        match &self.callback_state.event_loop_watch {
-            Some(event_loop_watch) => event_loop_watch.time_curl_call(label, call),
-            None => call(),
-        }
-    }
-
     fn socket_action(&self, label: &str, socket: curl_socket_t, event_bitmask: c_int) {
         let mut running_handles = 0;
         let running_handles = &raw mut running_handles;
         // SAFETY: The multi handle is alive, and `running_handles` is a place to write to.
         let call = || unsafe { curl_multi_socket_action(self.handle, socket, event_bitmask, running_handles) };
-        let result = self.time_curl_call(label, call);
+        let result = match &self.callback_state.event_loop_watch {
+            Some(event_loop_watch) => event_loop_watch.time_curl_call(label, call),
+            None => call(),
+        };
         assert_eq!(result, CURLM_OK, "libcurl acts on a socket");
         self.after_libcurl_ran();
     }

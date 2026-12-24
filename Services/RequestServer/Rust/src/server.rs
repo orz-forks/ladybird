@@ -1339,7 +1339,8 @@ impl request_server::Handler for ClientHandler {
         // Whatever connects to the host would bypass a proxy, and a proxy that resolves names would never see
         // this lookup, so nothing is looked up while one is configured. A lookup in the cache only sends
         // nothing, so it is answered then too.
-        // NB: With a proxy socket, there is a proxy even if the session has none configured.
+        // NB: With a proxy socket, there is a proxy even if the session has none configured, and the resolver refuses
+        //     lookups in the cache as well.
         let has_proxy = server.has_proxy_socket() || !server.proxy_configuration.borrow().is_empty();
         let is_proxied = has_proxy && !options.cache_only;
         let resolver = client.resolver.clone();
