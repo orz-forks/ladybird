@@ -119,6 +119,9 @@ public:
 
     static BrowserOptions const& browser_options() { return the().m_browser_options; }
     static RequestServerOptions const& request_server_options() { return the().m_request_server_options; }
+    // Whether every connection of the browser goes through the proxy behind the proxy socket, so that no process may reach
+    // the network, or look a name up, on its own.
+    static bool uses_proxy_socket() { return request_server_options().proxy_socket.has_value(); }
     static WebContentOptions& web_content_options() { return the().m_web_content_options; }
 
     struct HelperProcessPaths {

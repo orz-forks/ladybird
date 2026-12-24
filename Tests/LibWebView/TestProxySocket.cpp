@@ -11,6 +11,7 @@
 #include <AK/Base64.h>
 #include <AK/HashTable.h>
 #include <AK/OwnPtr.h>
+#include <AK/Utf16String.h>
 #include <LibCore/DirIterator.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
@@ -27,6 +28,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/RequestServerManager.h>
@@ -321,5 +323,47 @@ TEST_CASE(proxy_socket_falls_back_from_http3)
         EXPECT(seen[1].is_udp);
         EXPECT(!seen[2].is_udp);
         EXPECT_EQ(browser.origin.http3_connections(), 0u);
+    }
+}
+
+// None of WebRTC goes through the proxy, so a page that makes a peer connection finds no way to a peer.
+TEST_CASE(proxy_socket_keeps_webrtc_off_the_network)
+{
+    ProxiedBrowser browser;
+
+    auto view = Test::create_view();
+    Utf16String title;
+    view->on_title_change = [&](Utf16String const& new_title) { title = new_title; };
+    view->load_html("<!DOCTYPE html><title>loaded</title>"sv);
+    EXPECT(Test::spin_until([&] { return title == "loaded"sv; }));
+
+    view->run_javascript(R"js(
+        const connection = new RTCPeerConnection();
+        let candidates = 0;
+        connection.onicecandidate = event => {
+            if (event.candidate && event.candidate.candidate !== "")
+                ++candidates;
+        };
+        connection.onicegatheringstatechange = () => {
+            if (connection.iceGatheringState === "complete")
+                document.title = `${candidates} candidates`;
+        };
+        connection.createDataChannel("channel");
+        connection.setLocalDescription();
+    )js"_string);
+    EXPECT(Test::spin_until([&] { return title.ends_with(u"candidates"sv); }));
+    EXPECT_EQ(title, "0 candidates"sv);
+
+    Vector<pid_t> helpers;
+    WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
+        if (process.type() == WebView::ProcessType::WebRTCClient)
+            helpers.append(process.pid());
+    });
+    EXPECT_EQ(helpers.size(), 1u);
+    for (auto pid : helpers) {
+        // NB: This has the helper enter a sandbox in which it can make no socket.
+        auto arguments = read_file(ByteString::formatted("/proc/{}/cmdline", pid)).split('\0');
+        EXPECT(arguments.contains_slow("--disable-network"sv));
+        EXPECT(!has_ip_socket(pid));
     }
 }

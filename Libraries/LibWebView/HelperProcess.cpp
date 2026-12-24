@@ -507,9 +507,10 @@ ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::Channe
     Vector<ByteString> arguments;
     // None of WebRTC's traffic could go through a proxy, so with one configured for the renderer's session the helper
     // gets no network access at all rather than reveal the user's address.
+    // NB: With a proxy socket, sessions have no proxy configuration, whether or not they have credentials for the proxy.
     auto const& session = client.session();
     auto network_access = WebRTCClient::NetworkAccess::Allowed;
-    if (!session.proxy_configuration().is_empty() || (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())) {
+    if (Application::uses_proxy_socket() || !session.proxy_configuration().is_empty() || (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())) {
         arguments.append("--disable-network"sv);
         network_access = WebRTCClient::NetworkAccess::Denied;
     }
@@ -694,7 +695,7 @@ void apply_dns_settings(Requests::RequestControlClient& client)
 
 void apply_session_network_settings(Requests::RequestControlClient& client, BrowsingSession const& session)
 {
-    if (Application::request_server_options().proxy_socket.has_value())
+    if (Application::uses_proxy_socket())
         client.async_set_proxy_credentials(session.proxy_credentials());
     else
         client.async_set_proxy_configuration(session.proxy_configuration());
