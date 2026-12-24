@@ -372,12 +372,23 @@ ErrorOr<Core::Process> Process::spawn_without_transport(ProcessType type, Core::
 }
 
 #if defined(AK_OS_LINUX)
+static Optional<ByteString> default_time_zone_among(ReadonlySpan<ByteString> arguments)
+{
+    for (size_t i = 0; i + 1 < arguments.size(); ++i) {
+        if (arguments[i] == "--default-time-zone"sv)
+            return arguments[i + 1];
+    }
+    return {};
+}
+
 // Makes a renderer as a copy of the zygote, which is started for the first one. Returns nothing for a process that the
 // zygote does not make, which is then spawned from its executable.
 static Optional<Core::Process> fork_from_zygote(ProcessType type, Core::ProcessSpawnOptions const& options)
 {
     static NeverDestroyed<OwnPtr<Core::Zygote>> s_zygote_storage;
     auto& s_zygote = *s_zygote_storage;
+    static NeverDestroyed<Optional<ByteString>> s_time_zone_of_zygote_storage;
+    auto& s_time_zone_of_zygote = *s_time_zone_of_zygote_storage;
     static bool s_tried_to_start_zygote = false;
 
     if (type != ProcessType::WebContent || Application::browser_options().disable_zygote == DisableZygote::Yes)
@@ -390,15 +401,20 @@ static Optional<Core::Process> fork_from_zygote(ProcessType type, Core::ProcessS
     if (options.search_for_executable_in_path)
         return {};
 
-    // NB: A zygote made for a container with a time zone of its own could make no renderer of any other session.
-    auto const& default_time_zone = Application::web_content_options().default_time_zone;
-    for (size_t i = 0; i + 1 < options.arguments.size(); ++i) {
-        if (options.arguments[i] == "--default-time-zone"sv && (!default_time_zone.has_value() || *default_time_zone != options.arguments[i + 1]))
-            return {};
+    // NB: The time zone is among the arguments of a renderer, so a zygote makes only those of one time zone, which is that
+    //     of the ordinary session. Once that session gets another one, another zygote takes over. The old one exits as its
+    //     socket closes, and its copies live on.
+    auto time_zone = default_time_zone_among(options.arguments);
+    if (time_zone != Application::default_session().time_zone())
+        return {};
+    if (s_tried_to_start_zygote && s_time_zone_of_zygote != time_zone) {
+        s_zygote = nullptr;
+        s_tried_to_start_zygote = false;
     }
 
     if (!s_tried_to_start_zygote) {
         s_tried_to_start_zygote = true;
+        s_time_zone_of_zygote = time_zone;
         auto zygote = Core::Zygote::start(options);
         if (zygote.is_error())
             warnln("Could not start the zygote: {}", zygote.error());

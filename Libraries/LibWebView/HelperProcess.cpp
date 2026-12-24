@@ -462,9 +462,9 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
         arguments.append(ByteString::number(maybe_https_echo_server_port.value()));
     }
 
-    // NB: The renderers of a container with a time zone of its own have other arguments than the zygote, so they start
-    //     from their executable. A copy of the zygote would only hear of the time zone in its sandbox, where the C
-    //     library cannot read the rules of the zone any longer.
+    // NB: The renderers of a container with another time zone than the ordinary session have other arguments than the
+    //     zygote, so they start from their executable. A copy of the zygote would only hear of the time zone in its
+    //     sandbox, where the C library cannot read the rules of the zone any longer.
     if (auto time_zone = session.time_zone(); time_zone.has_value()) {
         arguments.append("--default-time-zone");
         arguments.append(*time_zone);

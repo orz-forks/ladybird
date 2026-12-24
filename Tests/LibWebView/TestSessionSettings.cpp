@@ -10,12 +10,15 @@
 #include <AK/String.h>
 #include <AK/Utf16String.h>
 #include <AK/Vector.h>
+#include <LibCore/File.h>
 #include <LibFetch/Loader/LoaderConfig.h>
 #include <LibTest/TestCase.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/SessionSettings.h>
 #include <LibWebView/Settings.h>
+#include <LibWebView/WebContentClient.h>
+#include <LibWebView/WebContentPage.h>
 
 // What sessions use that have a proxy socket is in TestProxySocket.cpp.
 
@@ -254,3 +257,90 @@ TEST_CASE(session_settings_of_private_sessions_are_the_main_ones)
     EXPECT(work->settings() == WebView::SessionSettings {});
     EXPECT(WebView::Application::session_for_container("play"_string)->settings() == WebView::SessionSettings {});
 }
+
+#if defined(AK_OS_LINUX)
+// Whether the process is a copy of the zygote, rather than one that was started from its executable.
+static bool is_copy_of_zygote(pid_t pid)
+{
+    // NB: A copy shows the environment that its zygote was started with, where the zygote found the socket for requests.
+    auto file = MUST(Core::File::open(ByteString::formatted("/proc/{}/environ", pid), Core::File::OpenMode::Read));
+    auto environment = MUST(file->read_until_eof());
+    return StringView { environment.bytes() }.contains("INHERITED_HANDLES=zygote:"sv);
+}
+
+// NB: No other test uses these time zones. So there is no zygote for them from the application of another test, whose
+//     copies would have another environment than the renderers here.
+TEST_CASE(session_settings_replace_the_zygote_for_another_time_zone)
+{
+    Test::HeadlessTestEnvironment environment { "TestSessionSettings"sv };
+    auto application = TRY_OR_FAIL(environment.create_application());
+    Test::PageServer server { [](StringView) -> Test::PageResponse {
+        return { .content_type = "text/html"sv, .body = "<!DOCTYPE html><title>loading</title>"sv };
+    } };
+
+    struct Page {
+        NonnullOwnPtr<WebView::HeadlessWebView> view;
+        // NB: Each page is of another site, so that no two share a process.
+        pid_t pid { -1 };
+        bool is_copy_of_zygote { false };
+    };
+    auto time_zone_of = [](WebView::HeadlessWebView& view) {
+        Utf16String title;
+        view.on_title_change = [&](Utf16String const& new_title) { title = new_title; };
+        view.run_javascript("document.title = ''; document.title = `${new Intl.DateTimeFormat().resolvedOptions().timeZone} ${new Date(0).getTimezoneOffset()}`;"_string);
+        EXPECT(Test::spin_until([&] { return title.contains(u' '); }));
+        view.on_title_change = nullptr;
+        return title.to_byte_string();
+    };
+    size_t page_count = 0;
+    auto open_page = [&](WebView::BrowsingSession& session) -> Page {
+        auto view = Test::create_view_in_session(session);
+        bool loaded = false;
+        auto url = server.url(ByteString::formatted("site{}.test", ++page_count), "/"sv);
+        view->on_load_finish = [&](URL::URL const& finished) { loaded |= finished == url; };
+        view->load_from_browser_ui(url);
+        EXPECT(Test::spin_until([&] { return loaded; }));
+        view->on_load_finish = nullptr;
+        auto pid = view->page().client().pid();
+        return { move(view), pid, is_copy_of_zygote(pid) };
+    };
+    auto& ordinary_session = WebView::Application::default_session();
+    auto container = WebView::Application::session_for_container("work"_string);
+    static constexpr auto in_dubai = "Asia/Dubai -240"sv;
+    static constexpr auto in_honolulu = "Pacific/Honolulu 600"sv;
+
+    auto first = open_page(ordinary_session);
+    auto time_zone_of_system = time_zone_of(*first.view);
+
+    application->set_main_session_settings({ .time_zone = "Asia/Dubai"_string });
+    auto second = open_page(ordinary_session);
+    EXPECT_EQ(time_zone_of(*second.view), in_dubai);
+    EXPECT(second.is_copy_of_zygote);
+
+    // The container still follows the system.
+    auto of_container = open_page(*container);
+    EXPECT_EQ(time_zone_of(*of_container.view), time_zone_of_system);
+    EXPECT(!of_container.is_copy_of_zygote);
+
+    application->set_main_session_settings({ .time_zone = "Pacific/Honolulu"_string });
+    auto third = open_page(ordinary_session);
+    EXPECT_EQ(time_zone_of(*third.view), in_honolulu);
+    EXPECT(third.is_copy_of_zygote);
+
+    application->set_container_settings("work"_string, { .time_zone = "Pacific/Honolulu"_string });
+    auto second_of_container = open_page(*container);
+    EXPECT_EQ(time_zone_of(*second_of_container.view), in_honolulu);
+    EXPECT(second_of_container.is_copy_of_zygote);
+
+    application->set_main_session_settings({});
+    auto fourth = open_page(ordinary_session);
+    EXPECT_EQ(time_zone_of(*fourth.view), time_zone_of_system);
+    EXPECT(fourth.is_copy_of_zygote);
+
+    // The zygotes of these are gone.
+    for (auto* page : { &second, &third }) {
+        EXPECT_EQ(time_zone_of(*page->view), time_zone_of_system);
+        EXPECT_EQ(page->view->page().client().pid(), page->pid);
+    }
+}
+#endif
