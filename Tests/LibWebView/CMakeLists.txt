@@ -159,6 +159,7 @@ endif()
 
 if (LINUX)
     list(APPEND TEST_SOURCES
+        Http3Server.cpp
         ProxySocketServers.cpp
         TestAudioDaemonSocket.cpp
         TestCameraDaemonSocket.cpp

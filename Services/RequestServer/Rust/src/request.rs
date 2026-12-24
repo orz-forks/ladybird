@@ -2242,10 +2242,16 @@ impl Request {
         false
     }
 
+    /// Whether the request goes to a proxy that the user chose. The one behind the proxy socket is part of how every
+    /// connection is made, and it tunnels HTTP/3 as well.
+    fn goes_to_chosen_proxy(&self) -> bool {
+        self.proxy.is_some() && !self.server.has_proxy_socket()
+    }
+
     /// Notes the connection of the request, which is an HTTP/2 connection, as one to the origin of the request, unless
-    /// it is to an alternative service or to a proxy.
+    /// it is to an alternative service or to a proxy that the user chose.
     fn note_http2_connection(&self) {
-        if self.alternative_service.is_some() || self.proxy.is_some() {
+        if self.alternative_service.is_some() || self.goes_to_chosen_proxy() {
             return;
         }
         let (Some(easy), Some(host)) = (&self.easy, self.url.serialized_host()) else {
@@ -2255,7 +2261,7 @@ impl Request {
     }
 
     fn update_alternative_services(&mut self) {
-        if self.proxy.is_some() || self.url.scheme() != "https" {
+        if self.goes_to_chosen_proxy() || self.url.scheme() != "https" {
             return;
         }
         let Some(host) = self.url.serialized_host() else {
@@ -3455,18 +3461,11 @@ impl Request {
             return;
         }
 
-        // Avoid leaking hostnames resolved by the proxy.
-        if self.proxy.as_ref().is_some_and(Proxy::resolves_hostnames) {
-            self.resolved_addresses = None;
-            self.continue_after_dns_lookup();
-            return;
-        }
-
         // https://www.rfc-editor.org/rfc/rfc7838#section-2.4
         // A client configured to use a proxy for a given request SHOULD NOT directly connect to an alternative service
         // for this request, but instead route it through that proxy.
         self.alternative_service = None;
-        if self.proxy.is_none()
+        if !self.goes_to_chosen_proxy()
             && !self.alternative_services_disabled
             && self.kind != RequestType::Connect
             && self.url.scheme() == "https"
@@ -3491,6 +3490,13 @@ impl Request {
             {
                 self.alternative_service = None;
             }
+        }
+
+        // Avoid leaking hostnames resolved by the proxy.
+        if self.proxy.as_ref().is_some_and(Proxy::resolves_hostnames) {
+            self.resolved_addresses = None;
+            self.continue_after_dns_lookup();
+            return;
         }
 
         // Use our resolver so alternatives receive the same DNSSEC validation as the origin.

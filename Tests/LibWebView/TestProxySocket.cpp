@@ -41,7 +41,8 @@ constexpr auto credentials = "_main:7f3a09c4d2b85e6177f0a1c3e5d7092b4c6e8fa0b1d2
 
 // The browser, started with the socket of a proxy that leads to an origin it trusts.
 struct ProxiedBrowser {
-    ProxiedBrowser()
+    explicit ProxiedBrowser(Test::ServesHttp3 serves_http3 = Test::ServesHttp3::No)
+        : origin(serves_http3)
     {
         auto certificate_path = ByteString::formatted("{}/ca.pem", environment.directory());
         auto certificate_file = MUST(Core::File::open(certificate_path, Core::File::OpenMode::Write));
@@ -56,7 +57,7 @@ struct ProxiedBrowser {
 
     Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
     Test::TestOrigin origin;
-    Test::TestProxy proxy { environment.directory(), origin.tcp_port() };
+    Test::TestProxy proxy { environment.directory(), origin.tcp_port(), origin.udp_port() };
     // The application keeps views of its arguments.
     ByteString proxy_argument;
     ByteString certificate_argument;
@@ -106,6 +107,14 @@ bool expect_answer_of_origin(Response const& response)
     }
     EXPECT_EQ(response.body, "h1"sv);
     return response.body == "h1"sv;
+}
+
+void expect_answer_over_http3(Response const& response)
+{
+    if (response.error.has_value())
+        FAIL(Requests::network_error_to_string(*response.error));
+    EXPECT_EQ(response.body, "h3"sv);
+    EXPECT(response.timing.http_version_alpn_identifier == Requests::ALPNHttpVersion::Http3);
 }
 
 pid_t process_of(WebView::RequestServerInstance& instance)
@@ -246,4 +255,71 @@ TEST_CASE(proxy_socket_without_credentials_reaches_nothing)
     auto instance = TRY_OR_FAIL(manager.browser_instance(WebView::Application::default_session()));
     expect_answer_of_origin(fetch(*instance, "GET", {}, Connection::KeepAlive));
     EXPECT_EQ(browser.proxy.seen().size(), 1u);
+}
+
+TEST_CASE(proxy_socket_carries_http3)
+{
+    // NB: A RequestServer gives HTTP/3 two seconds to connect, which a busy machine may not make, and then leaves it
+    //     alone for minutes. A new browser tries it again.
+    static constexpr int attempt_count = 3;
+    for (int attempt = 1; attempt <= attempt_count; ++attempt) {
+        ProxiedBrowser browser { Test::ServesHttp3::Yes };
+        auto instance = TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(WebView::Application::default_session()));
+
+        // The first answer says that the origin serves HTTP/3, and the origin closes the connection after it.
+        if (!expect_answer_of_origin(fetch(*instance, "GET", {}, Connection::Close)))
+            return;
+        EXPECT_EQ(browser.proxy.seen().size(), 1u);
+
+        auto response = fetch(*instance, "GET", {}, Connection::KeepAlive);
+        auto seen = browser.proxy.seen();
+        auto gave_up_on_http3 = response.body == "h1"sv && seen.size() == 3 && seen[1].is_udp;
+        if (gave_up_on_http3 && attempt < attempt_count)
+            continue;
+
+        expect_answer_over_http3(response);
+        EXPECT_EQ(seen.size(), 2u);
+        if (seen.size() != 2)
+            return;
+        EXPECT(!seen[0].is_udp);
+        EXPECT(seen[1].is_udp);
+        EXPECT(seen[1].target.ends_with(ByteString::formatted("/udp/device.test/{}/", browser.origin.udp_port())));
+        EXPECT_EQ(seen[1].authorization, seen[0].authorization);
+
+        // The tunnel is still open here, so this is what the process has while it is connected.
+        EXPECT(!has_ip_socket(process_of(*instance)));
+
+        // The tunnel is used again.
+        expect_answer_over_http3(fetch(*instance, "GET", {}, Connection::KeepAlive));
+        EXPECT_EQ(browser.proxy.seen().size(), 2u);
+        EXPECT_EQ(browser.origin.http3_connections(), 1u);
+        return;
+    }
+}
+
+TEST_CASE(proxy_socket_falls_back_from_http3)
+{
+    // NB: A RequestServer that HTTP/3 failed for once leaves it alone for minutes, so each method gets a new one.
+    for (auto method : { "GET"sv, "POST"sv }) {
+        ProxiedBrowser browser { Test::ServesHttp3::Yes };
+        browser.proxy.refuses_udp.store(true);
+        auto instance = TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(WebView::Application::default_session()));
+
+        if (!expect_answer_of_origin(fetch(*instance, "GET", {}, Connection::Close)))
+            return;
+
+        auto response = fetch(*instance, method, method == "POST"sv ? "body"sv : ""sv, Connection::KeepAlive);
+        if (!expect_answer_of_origin(response))
+            return;
+        EXPECT(response.timing.http_version_alpn_identifier == Requests::ALPNHttpVersion::Http1_1);
+
+        auto seen = browser.proxy.seen();
+        EXPECT_EQ(seen.size(), 3u);
+        if (seen.size() != 3)
+            return;
+        EXPECT(!seen[0].is_udp);
+        EXPECT(seen[1].is_udp);
+        EXPECT(!seen[2].is_udp);
+        EXPECT_EQ(browser.origin.http3_connections(), 0u);
+    }
 }

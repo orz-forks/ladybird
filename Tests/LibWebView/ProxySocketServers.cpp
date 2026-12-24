@@ -174,13 +174,53 @@ static Optional<StringView> header_value(StringView line, StringView name)
     return line.substring_view(*separator + 1).trim_whitespace();
 }
 
+// https://www.rfc-editor.org/rfc/rfc9298#section-3.2
+// Whether the target is what a request for a UDP tunnel has: a path that names a host and a port, or a URL with one.
+static bool names_udp_target(StringView request_target)
+{
+    static constexpr auto prefix = "/.well-known/masque/udp/"sv;
+    auto prefix_start = request_target.find(prefix);
+    if (!prefix_start.has_value())
+        return false;
+    auto segments = request_target.substring_view(*prefix_start + prefix.length()).split_view('/', SplitBehavior::KeepEmpty);
+    return segments.size() == 3 && !segments[0].is_empty() && segments[1].to_number<u16>().has_value() && segments[2].is_empty();
+}
+
+// https://www.rfc-editor.org/rfc/rfc9000#section-16
+// Takes the integer off the front of the bytes, unless it is still arriving.
+static Optional<u64> take_variable_length_integer(ReadonlyBytes& bytes)
+{
+    if (bytes.is_empty())
+        return {};
+    size_t const size = 1 << (bytes[0] >> 6);
+    if (bytes.size() < size)
+        return {};
+    u64 value = bytes[0] & 0x3f;
+    for (auto byte : bytes.slice(1, size - 1))
+        value = value << 8 | byte;
+    bytes = bytes.slice(size);
+    return value;
+}
+
+static void append_variable_length_integer(ByteBuffer& buffer, size_t value)
+{
+    VERIFY(value < 0x40000000);
+    size_t const size_exponent = value < 0x40 ? 0 : (value < 0x4000 ? 1 : 2);
+    size_t const size = 1 << size_exponent;
+    value |= size_exponent << (8 * size - 2);
+    for (size_t i = size; i > 0; --i)
+        buffer.append(static_cast<u8>(value >> (8 * (i - 1))));
+}
+
 namespace {
 
 class TLSConnection final : public SocketServer::Connection {
 public:
-    TLSConnection(SSL_CTX* context, int socket)
+    // The extra headers go into every response. Each of them ends its line.
+    TLSConnection(SSL_CTX* context, int socket, ByteString extra_headers)
         : m_socket(socket)
         , m_ssl(SSL_new(context))
+        , m_extra_headers(move(extra_headers))
     {
         VERIFY(m_ssl);
         VERIFY(SSL_set_fd(m_ssl, m_socket) == 1);
@@ -266,14 +306,15 @@ private:
         m_received = MUST(m_received.slice(request_length, m_received.size() - request_length));
 
         static constexpr auto body = "h1"sv;
-        m_response = ByteString::formatted("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{}\r\n{}",
-            body.length(), closes ? "Connection: close\r\n"sv : ""sv, body);
+        m_response = ByteString::formatted("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{}{}\r\n{}",
+            body.length(), m_extra_headers, closes ? "Connection: close\r\n"sv : ""sv, body);
         m_closes_after_response = closes;
         return true;
     }
 
     int m_socket { -1 };
     SSL* m_ssl { nullptr };
+    ByteString m_extra_headers;
     short m_awaited_event { POLLIN };
     ByteBuffer m_received;
     ByteString m_response;
@@ -304,17 +345,23 @@ static SSL_CTX* create_origin_tls_context()
     return context;
 }
 
-TestOrigin::TestOrigin()
+TestOrigin::TestOrigin(ServesHttp3 serves_http3)
     : m_tls_context(create_origin_tls_context())
 {
+    ByteString extra_headers;
+    if (serves_http3 == ServesHttp3::Yes) {
+        m_http3_server = make<Http3Server>(origin_certificate_pem, origin_key_pem);
+        extra_headers = ByteString::formatted("Alt-Svc: h3=\":{}\"\r\n", udp_port());
+    }
+
     auto address = loopback_address(0);
     auto listener = listen_on(reinterpret_cast<sockaddr const*>(&address), sizeof(address));
     socklen_t address_length = sizeof(address);
     VERIFY(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &address_length) == 0);
     m_tcp_port = ntohs(address.sin_port);
 
-    m_tcp_server = make<SocketServer>("TestOrigin"sv, listener, [context = m_tls_context](int socket) -> NonnullOwnPtr<SocketServer::Connection> {
-        return make<TLSConnection>(context, socket);
+    m_tcp_server = make<SocketServer>("TestOrigin"sv, listener, [context = m_tls_context, extra_headers = move(extra_headers)](int socket) -> NonnullOwnPtr<SocketServer::Connection> {
+        return make<TLSConnection>(context, socket, extra_headers);
     });
 }
 
@@ -333,10 +380,12 @@ namespace {
 
 class ProxyConnection final : public SocketServer::Connection {
 public:
-    ProxyConnection(int client, u16 origin_tcp_port, MutexProtected<Vector<TestProxy::Seen>>& seen)
+    ProxyConnection(int client, u16 origin_tcp_port, u16 origin_udp_port, MutexProtected<Vector<TestProxy::Seen>>& seen, Atomic<bool> const& refuses_udp)
         : m_client { .fd = client }
         , m_origin_tcp_port(origin_tcp_port)
+        , m_origin_udp_port(origin_udp_port)
         , m_seen(seen)
+        , m_refuses_udp(refuses_udp)
     {
     }
 
@@ -359,6 +408,9 @@ public:
             return false;
         if (m_origin.fd < 0)
             return true;
+
+        if (m_carries_udp)
+            return carry_datagrams();
 
         if (!copy(m_client, m_origin) || !copy(m_origin, m_client))
             return false;
@@ -418,6 +470,61 @@ private:
         }
     }
 
+    // Unwraps what the client sends, and wraps what the origin does. Returns whether the tunnel stays open.
+    bool carry_datagrams()
+    {
+        for (;;) {
+            forward_datagrams_of_client();
+            Array<u8, 16 * KiB> buffer;
+            auto received = recv(m_client.fd, buffer.data(), buffer.size(), 0);
+            if (received < 0 && errno == EAGAIN)
+                break;
+            if (received <= 0)
+                return false;
+            m_capsules.append(buffer.span().trim(received));
+        }
+
+        for (;;) {
+            if (!send_to(m_client))
+                return false;
+            if (!m_client.unsent.is_empty())
+                return true;
+
+            Array<u8, 64 * KiB> datagram;
+            auto received = recv(m_origin.fd, datagram.data(), datagram.size(), 0);
+            if (received < 0)
+                return errno == EAGAIN;
+            // https://www.rfc-editor.org/rfc/rfc9298#section-5
+            // A DATAGRAM capsule, whose value starts with the context ID of UDP payloads.
+            append_variable_length_integer(m_client.unsent, 0);
+            append_variable_length_integer(m_client.unsent, received + 1);
+            append_variable_length_integer(m_client.unsent, 0);
+            m_client.unsent.append(datagram.span().trim(received));
+        }
+    }
+
+    void forward_datagrams_of_client()
+    {
+        ReadonlyBytes unparsed = m_capsules.bytes();
+        for (;;) {
+            auto rest = unparsed;
+            auto type = take_variable_length_integer(rest);
+            auto length = take_variable_length_integer(rest);
+            if (!type.has_value() || !length.has_value() || rest.size() < *length)
+                break;
+            auto payload = rest.slice(0, *length);
+            unparsed = rest.slice(*length);
+
+            // Capsules and contexts of other kinds are to be skipped.
+            auto context_id = take_variable_length_integer(payload);
+            if (*type != 0 || !context_id.has_value() || *context_id != 0)
+                continue;
+            // NB: One that the socket does not take is lost, as on any network. QUIC sends again what was in it.
+            (void)send(m_origin.fd, payload.data(), payload.size(), MSG_NOSIGNAL);
+        }
+        m_capsules = MUST(ByteBuffer::copy(unparsed));
+    }
+
     // Opens the tunnel once the whole request has arrived. Returns whether the connection stays open.
     bool read_request()
     {
@@ -439,42 +546,69 @@ private:
         auto lines = head.split_view("\r\n"sv);
         auto request_line = lines.is_empty() ? Vector<StringView> {} : lines.first().split_view(' ');
         auto is_connect = request_line.size() == 3 && request_line[0] == "CONNECT"sv;
+        auto is_connect_udp = false;
 
         TestProxy::Seen seen;
-        seen.target = is_connect ? request_line[1] : head;
         for (auto line : lines) {
             if (auto value = header_value(line, "Proxy-Authorization"sv); value.has_value())
                 seen.authorization = *value;
+            if (auto value = header_value(line, "Upgrade"sv); value.has_value() && value->equals_ignoring_ascii_case("connect-udp"sv))
+                is_connect_udp = request_line.size() == 3 && request_line[0] == "GET"sv && names_udp_target(request_line[1]);
         }
+        seen.is_udp = is_connect_udp;
+        seen.target = (is_connect || is_connect_udp) ? request_line[1] : head;
         m_seen.with_locked([&](auto& all_seen) { all_seen.append(move(seen)); });
 
-        if (!is_connect) {
-            m_client.unsent.append("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"sv.bytes());
-            (void)send_to(m_client);
-            return false;
+        if (is_connect_udp) {
+            if (m_refuses_udp.load())
+                return refuse("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n"sv);
+            connect_to_origin(SOCK_DGRAM, m_origin_udp_port);
+            m_carries_udp = true;
+            m_client.unsent.append("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n"sv.bytes());
+            m_capsules.append(first_data.bytes());
+            return true;
         }
+        if (!is_connect)
+            return refuse("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"sv);
 
-        auto address = loopback_address(m_origin_tcp_port);
-        m_origin.fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        VERIFY(m_origin.fd >= 0);
-        VERIFY(connect(m_origin.fd, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) == 0);
-        VERIFY(fcntl(m_origin.fd, F_SETFL, O_NONBLOCK) == 0);
-
+        connect_to_origin(SOCK_STREAM, m_origin_tcp_port);
         m_client.unsent.append("HTTP/1.1 200 Connection established\r\n\r\n"sv.bytes());
         m_origin.unsent.append(first_data.bytes());
         return true;
     }
 
+    // Returns that the connection does not stay open.
+    bool refuse(StringView response)
+    {
+        m_client.unsent.append(response.bytes());
+        (void)send_to(m_client);
+        return false;
+    }
+
+    void connect_to_origin(int socket_type, u16 port)
+    {
+        auto address = loopback_address(port);
+        m_origin.fd = socket(AF_INET, socket_type | SOCK_CLOEXEC, 0);
+        VERIFY(m_origin.fd >= 0);
+        VERIFY(connect(m_origin.fd, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) == 0);
+        VERIFY(fcntl(m_origin.fd, F_SETFL, O_NONBLOCK) == 0);
+    }
+
     End m_client;
     End m_origin;
     ByteBuffer m_request;
+    bool m_carries_udp { false };
+    // What the client sent over a UDP tunnel that is not a whole capsule yet.
+    ByteBuffer m_capsules;
     u16 m_origin_tcp_port { 0 };
+    u16 m_origin_udp_port { 0 };
     MutexProtected<Vector<TestProxy::Seen>>& m_seen;
+    Atomic<bool> const& m_refuses_udp;
 };
 
 }
 
-TestProxy::TestProxy(StringView directory, u16 origin_tcp_port)
+TestProxy::TestProxy(StringView directory, u16 origin_tcp_port, u16 origin_udp_port)
     : m_path(ByteString::formatted("{}/proxy.sock", directory))
 {
     sockaddr_un address {};
@@ -483,8 +617,8 @@ TestProxy::TestProxy(StringView directory, u16 origin_tcp_port)
     memcpy(address.sun_path, m_path.characters(), m_path.length());
 
     auto listener = listen_on(reinterpret_cast<sockaddr const*>(&address), sizeof(address));
-    m_server = make<SocketServer>("TestProxy"sv, listener, [this, origin_tcp_port](int socket) -> NonnullOwnPtr<SocketServer::Connection> {
-        return make<ProxyConnection>(socket, origin_tcp_port, m_seen);
+    m_server = make<SocketServer>("TestProxy"sv, listener, [this, origin_tcp_port, origin_udp_port](int socket) -> NonnullOwnPtr<SocketServer::Connection> {
+        return make<ProxyConnection>(socket, origin_tcp_port, origin_udp_port, m_seen, refuses_udp);
     });
 }
 
