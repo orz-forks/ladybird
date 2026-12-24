@@ -583,11 +583,13 @@ fn a_reused_connection_that_breaks_is_not_the_proxys_failure() {
             proxy.route("origin.example:80", port);
             let mut client = connect_client(&mut service).await;
             assert_eq!(fetch(&mut client, 1, "http://origin.example/").await, None);
+            assert_eq!(proxy.open_tunnels(), 1);
             assert_eq!(
                 fetch(&mut client, 2, "http://origin.example/").await,
                 Some(Requests_NetworkError::Unknown)
             );
             assert_eq!(proxy.connection_count(), 1);
+            client.read_messages_until(|_| proxy.open_tunnels() == 0).await;
         });
     }
 }
