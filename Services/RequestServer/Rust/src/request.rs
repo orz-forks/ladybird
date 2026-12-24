@@ -2112,6 +2112,13 @@ impl Request {
         });
     }
 
+    /// Has the connection of the transfer close once nothing uses it any more, rather than stay for other requests.
+    pub fn forbid_connection_reuse(&self) {
+        if let Some(easy) = &self.easy {
+            easy.set_long(CURLOPT_FORBID_REUSE, 1);
+        }
+    }
+
     /// Whether the transfer of the request is under way over HTTP/3, in the tunnel that has this socket. It may still be
     /// connecting there, if it is `connecting_transfer`.
     pub fn uses_http3_tunnel(&self, socket: curl_socket_t, connecting_transfer: Option<*mut CURL>) -> bool {

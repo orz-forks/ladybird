@@ -1103,6 +1103,50 @@ fn http2_comes_back_past_a_connection_that_was_in_use() {
     });
 }
 
+// As above, for connections that are only made after the switch.
+#[test]
+fn http2_comes_back_past_a_request_that_waited() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let (hold, held) = std::sync::mpsc::channel::<()>();
+        // NB: The server has one connection at a time, so each has to be closed before the next one gets anywhere.
+        let server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Http2,
+            move |stream| {
+                let _ = held.recv();
+                serve_either_version(stream);
+            },
+        );
+        // NB: The server waits for its thread as it goes away, so this has to go first.
+        let hold = hold;
+        proxy.route("device.test:443", server.port());
+
+        set_http2_enabled(&mut service, false).await;
+        let mut client = connect_client(&mut service).await;
+        // One of these waits, as there are no more than six connections to a host.
+        for request_id in 1..=7 {
+            client.post(request(request_id, "https://device.test/"));
+        }
+        wait_for_open_tunnels(&mut client, &proxy, 6).await;
+
+        set_http2_enabled(&mut service, true).await;
+        drop(hold);
+        for request_id in 1..=7 {
+            assert_eq!(client.wait_for_request_to_finish(request_id).await.network_error, None);
+        }
+        assert_eq!(proxy.connection_count(), 7);
+        assert_eq!(http_version_of(&mut client, 8, "https://device.test/").await, "http/2");
+    });
+}
+
 /// Has the service find everything that was sent to it so far at once, before it does anything else.
 // NB: The service runs on the thread of the test, but others take in what arrives for it.
 fn let_messages_pile_up() {

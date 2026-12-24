@@ -142,6 +142,7 @@ pub const CURLOPT_VERBOSE: LongOption = LongOption(41);
 pub const CURLOPT_NOPROGRESS: LongOption = LongOption(43);
 pub const CURLOPT_NOBODY: LongOption = LongOption(44);
 pub const CURLOPT_FOLLOWLOCATION: LongOption = LongOption(52);
+pub const CURLOPT_FORBID_REUSE: LongOption = LongOption(75);
 pub const CURLOPT_HTTPPROXYTUNNEL: LongOption = LongOption(61);
 pub const CURLOPT_XFERINFODATA: c_int = 10057;
 pub const CURLOPT_CAINFO: StringOption = StringOption(10065);

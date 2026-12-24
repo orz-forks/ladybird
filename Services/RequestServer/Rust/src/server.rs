@@ -75,6 +75,8 @@ const MAXIMUM_CONNECTIONS_PER_HOST: c_long = 6;
 
 /// How long a pool keeps its connections with a proxy socket after its last transfer started or ended. libcurl does not
 /// use one again that was idle for 118 seconds.
+// NB: libcurl does not use a connection again either that was in use as the others were closed. So the next request after
+//     one that waited for its answer for longer than this, such as a long poll, needs a new connection.
 pub const IDLE_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The address that libcurl is told the proxy behind the proxy socket has, which is one for documentation (RFC 5737).
@@ -466,20 +468,23 @@ impl Server {
         false
     }
 
-    /// Ends the requests whose HTTP/3 connection was in a tunnel that the proxy closed, or the one that was making a
-    /// connection there. Returns whether there were any.
-    fn tunnel_closed(&self, socket: curl_socket_t, connecting_transfer: Option<*mut CURL>) -> bool {
-        // NB: Ending a request may start another transfer.
-        let requests: Vec<RequestRef> = self
-            .transfers
+    // NB: This is a copy, as whoever does something about a request may end its transfer, or start another one.
+    fn requests_with_transfers(&self) -> Vec<RequestRef> {
+        self.transfers
             .borrow()
             .values()
             .filter_map(|transfer| match transfer {
                 Transfer::Request(request) => request.upgrade(),
                 Transfer::AiaFetch(_) | Transfer::WebSocket(_) => None,
             })
-            .filter(|request| request.borrow().uses_http3_tunnel(socket, connecting_transfer))
-            .collect();
+            .collect()
+    }
+
+    /// Ends the requests whose HTTP/3 connection was in a tunnel that the proxy closed, or the one that was making a
+    /// connection there. Returns whether there were any.
+    fn tunnel_closed(&self, socket: curl_socket_t, connecting_transfer: Option<*mut CURL>) -> bool {
+        let mut requests = self.requests_with_transfers();
+        requests.retain(|request| request.borrow().uses_http3_tunnel(socket, connecting_transfer));
         for request in &requests {
             request.borrow_mut().tunnel_closed();
         }
@@ -563,8 +568,14 @@ impl Server {
         Some(connections)
     }
 
-    /// Has every request that starts from now on connect anew, rather than use a connection that is open.
-    fn abandon_open_http_connections(&self) {
+    /// Has every request that starts from now on connect anew, rather than use a connection of an earlier one.
+    fn abandon_http_connections(&self) {
+        // NB: A request that is still connecting, or that waits until there are fewer connections to its host, has none
+        //     yet that could be closed below.
+        for request in self.requests_with_transfers() {
+            request.borrow().forbid_connection_reuse();
+        }
+
         // NB: Closing connections may finish requests, which may take their client along.
         let clients: Vec<_> = self.clients.borrow().values().cloned().collect();
         let site_connections: Vec<_> = self
@@ -768,7 +779,7 @@ impl request_server_control::Handler for Rc<Server> {
         // NB: A request that may use HTTP/2 also takes a connection that speaks HTTP/1.1 if one is open. A site that is
         //     in use would never get back to HTTP/2 that way.
         if self.http2_enabled.replace(message.enabled) != message.enabled {
-            self.abandon_open_http_connections();
+            self.abandon_http_connections();
         }
         Ok(())
     }
