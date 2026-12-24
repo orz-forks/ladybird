@@ -143,6 +143,7 @@ mod entry {
         cache_path: FfiBytes,
         stats_log_directory: FfiBytes,
         process_name: FfiBytes,
+        proxy_socket: FfiBytes,
         is_test_mode: bool,
         curl_wakes_all_pending_transfers: bool,
         guess_mime_type: Option<GuessMimeType>,
@@ -248,6 +249,9 @@ mod entry {
         };
         let stats_log = StatsLog::create(&stats_log_directory, process_name, ffi_options.sample_allocators)?;
 
+        // SAFETY: The caller promises that the bytes are readable.
+        let proxy_socket = unsafe { ffi_options.proxy_socket.to_path() };
+
         let guess_mime_type = ffi_options.guess_mime_type;
         let options = Options {
             stats_log,
@@ -255,6 +259,7 @@ mod entry {
             certificate_path: (!certificate_path.is_empty())
                 .then(|| CString::new(certificate_path).ok())
                 .flatten(),
+            proxy_socket: (!proxy_socket.as_os_str().is_empty()).then_some(proxy_socket),
             is_test_mode: ffi_options.is_test_mode,
             resource_substitutions,
             curl_wakes_all_pending_transfers: ffi_options.curl_wakes_all_pending_transfers,

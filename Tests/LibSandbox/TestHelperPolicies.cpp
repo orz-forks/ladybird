@@ -107,6 +107,16 @@ TEST_CASE(request_server_without_a_disk_cache_writes_nowhere)
     EXPECT(policy.network_access == NetworkAccess::Allowed);
 }
 
+TEST_CASE(request_server_with_a_proxy_socket_is_denied_the_network)
+{
+    auto policy = RequestServer::sandbox_policy({}, {}, {}, NetworkAccess::Denied);
+    EXPECT_EQ(policy.name, "net"sv);
+    EXPECT(policy.paths.is_empty());
+    EXPECT(policy.network_access == NetworkAccess::Denied);
+    EXPECT(policy.system_services == SystemService::None);
+    EXPECT(policy.child_executables.is_empty());
+}
+
 TEST_CASE(screen_capture_server_reaches_only_the_capture_of_the_system)
 {
     auto policy = ScreenCaptureServer::sandbox_policy();

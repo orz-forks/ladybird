@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AllOf.h>
 #include <AK/CharacterTypes.h>
 #include <AK/IPv4Address.h>
 #include <AK/IPv6Address.h>
@@ -139,6 +140,24 @@ ByteString Proxy::to_curl_url() const
         builder.append(host);
     builder.appendff(":{}", port);
     return builder.to_byte_string();
+}
+
+static bool is_valid_credential(StringView string)
+{
+    return !string.is_empty() && all_of(string, [](char c) { return is_ascii_alphanumeric(c) || c == '-' || c == '_' || c == '.'; });
+}
+
+Optional<ProxyCredentials> ProxyCredentials::parse(StringView string)
+{
+    auto separator = string.find(':');
+    if (!separator.has_value())
+        return {};
+
+    auto username = string.substring_view(0, *separator);
+    auto password = string.substring_view(*separator + 1);
+    if (!is_valid_credential(username) || !is_valid_credential(password))
+        return {};
+    return ProxyCredentials { username, password };
 }
 
 ProxyConfiguration ProxyConfiguration::from_environment()
@@ -316,6 +335,24 @@ ErrorOr<HTTP::Proxy> decode(Decoder& decoder)
     auto port = TRY(decoder.decode<u16>());
     auto userinfo = TRY(decoder.decode<ByteString>());
     return HTTP::Proxy { type, move(host), port, move(userinfo) };
+}
+
+template<>
+ErrorOr<void> encode(Encoder& encoder, HTTP::ProxyCredentials const& credentials)
+{
+    TRY(encoder.encode(credentials.username));
+    TRY(encoder.encode(credentials.password));
+    return {};
+}
+
+template<>
+ErrorOr<HTTP::ProxyCredentials> decode(Decoder& decoder)
+{
+    auto username = TRY(decoder.decode<ByteString>());
+    auto password = TRY(decoder.decode<ByteString>());
+    if (!HTTP::is_valid_credential(username) || !HTTP::is_valid_credential(password))
+        return Error::from_string_literal("Invalid proxy credentials");
+    return HTTP::ProxyCredentials { move(username), move(password) };
 }
 
 template<>

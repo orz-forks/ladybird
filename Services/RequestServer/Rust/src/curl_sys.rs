@@ -45,6 +45,9 @@ pub type curl_xferinfo_callback =
 pub type curl_multi_timer_callback = unsafe extern "C" fn(*mut CURLM, c_long, *mut c_void) -> c_int;
 pub type curl_ssl_ctx_callback = unsafe extern "C" fn(*mut CURL, *mut c_void, *mut c_void) -> c_int;
 pub type curl_closesocket_callback = unsafe extern "C" fn(*mut c_void, curl_socket_t) -> c_int;
+/// Takes what the socket is for, and the address that libcurl means to connect it to.
+pub type curl_opensocket_callback = unsafe extern "C" fn(*mut c_void, c_int, *mut c_void) -> curl_socket_t;
+pub type curl_sockopt_callback = unsafe extern "C" fn(*mut c_void, curl_socket_t, c_int) -> c_int;
 
 /// The start of what libcurl says about itself, which is all of it that the service reads.
 #[repr(C)]
@@ -134,6 +137,7 @@ pub const CURLOPT_VERBOSE: LongOption = LongOption(41);
 pub const CURLOPT_NOPROGRESS: LongOption = LongOption(43);
 pub const CURLOPT_NOBODY: LongOption = LongOption(44);
 pub const CURLOPT_FOLLOWLOCATION: LongOption = LongOption(52);
+pub const CURLOPT_HTTPPROXYTUNNEL: LongOption = LongOption(61);
 pub const CURLOPT_XFERINFODATA: c_int = 10057;
 pub const CURLOPT_CAINFO: StringOption = StringOption(10065);
 pub const CURLOPT_CONNECTTIMEOUT: LongOption = LongOption(78);
@@ -143,6 +147,7 @@ pub const CURLOPT_NOSIGNAL: LongOption = LongOption(99);
 pub const CURLOPT_ACCEPT_ENCODING: StringOption = StringOption(10102);
 pub const CURLOPT_SSL_CTX_DATA: c_int = 10109;
 pub const CURLOPT_CLOSESOCKETDATA: c_int = 10209;
+pub const CURLOPT_OPENSOCKETDATA: c_int = 10164;
 pub const CURLOPT_CONNECT_ONLY: LongOption = LongOption(141);
 pub const CURLOPT_RESOLVE: ListOption = ListOption(10203);
 pub const CURLOPT_PROXY_SSL_CIPHER_LIST: StringOption = StringOption(10259);
@@ -153,12 +158,17 @@ pub const CURLOPT_DISALLOW_USERNAME_IN_URL: LongOption = LongOption(278);
 pub const CURLOPT_USERNAME: StringOption = StringOption(10173);
 pub const CURLOPT_PASSWORD: StringOption = StringOption(10174);
 pub const CURLOPT_HTTPAUTH: LongOption = LongOption(107);
+pub const CURLOPT_PROXYAUTH: LongOption = LongOption(111);
 pub const CURLAUTH_BASIC: c_long = 1;
+pub const CURLOPT_NOPROXY: StringOption = StringOption(10177);
 pub const CURLOPT_PROTOCOLS_STR: StringOption = StringOption(10318);
 pub const CURLOPT_REDIR_PROTOCOLS_STR: StringOption = StringOption(10319);
 pub const CURLOPT_WRITEFUNCTION: c_int = 20011;
 pub const CURLOPT_HEADERFUNCTION: c_int = 20079;
 pub const CURLOPT_SSL_CTX_FUNCTION: c_int = 20108;
+pub const CURLOPT_SOCKOPTFUNCTION: c_int = 20148;
+pub const CURL_SOCKOPT_ALREADY_CONNECTED: c_int = 2;
+pub const CURLOPT_OPENSOCKETFUNCTION: c_int = 20163;
 pub const CURLOPT_CLOSESOCKETFUNCTION: c_int = 20208;
 pub const CURLOPT_XFERINFOFUNCTION: c_int = 20219;
 // NB: This is no `OffsetOption`, as it says how many bytes libcurl reads through the pointer of `CURLOPT_POSTFIELDS`.

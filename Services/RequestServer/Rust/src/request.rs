@@ -3428,12 +3428,10 @@ impl Request {
             return self.fail_with(Requests_NetworkError::UnableToResolveHost);
         }
 
-        self.proxy = self
-            .server
-            .proxy_configuration
-            .borrow()
-            .proxy_for(self.url.scheme(), self.url.serialized_host())
-            .cloned();
+        self.proxy = match self.server.proxy_for(self.url.scheme(), self.url.serialized_host()) {
+            Ok(proxy) => proxy,
+            Err(network_error) => return self.fail_with(network_error),
+        };
 
         // The proxy configuration can change while a lookup is pending, so resolve again for a different proxy.
         if self.resolved_proxy.as_ref() != Some(&self.proxy) {

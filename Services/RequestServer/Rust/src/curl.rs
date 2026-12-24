@@ -12,6 +12,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -25,9 +26,19 @@ use crate::curl_sys::*;
 use crate::socket::{self, Socket, WatchedSocket};
 use crate::wire_log::EventLoopWatch;
 
-/// What libcurl told its callbacks. The multi handle acts on it once libcurl has returned.
+/// How the connections of a multi handle are made, besides what its easy handles say.
+#[derive(Clone, Default)]
+pub struct ConnectionPolicy {
+    /// The UNIX socket of the proxy that every connection goes to, whatever address libcurl believes it connects to.
+    pub proxy_socket: Option<Rc<Path>>,
+}
+
+/// What libcurl's callbacks work with, and what libcurl told them. The multi handle acts on the latter once libcurl has
+/// returned.
 #[derive(Default)]
 struct CallbackState {
+    /// Where every connection goes, if set, see `ConnectionPolicy`.
+    proxy_socket: Option<Rc<Path>>,
     /// The sockets to watch from now on, and what to watch each of them for.
     socket_updates: RefCell<Vec<(curl_socket_t, c_int)>>,
     /// When libcurl's timer is due, if it wants one.
@@ -64,6 +75,31 @@ unsafe extern "C" fn on_socket(
     let state = unsafe { &*user_data.cast::<CallbackState>() };
     state.socket_updates.borrow_mut().push((socket, what));
     0
+}
+
+/// Gives libcurl a socket that is connected to the proxy, in place of one for the address that it has.
+// NB: libcurl calls this in the middle of whatever the multi handle has it do, so this must not call into libcurl, or
+//     use any state that its callers may have borrowed.
+unsafe extern "C" fn on_open_socket(user_data: *mut c_void, _: c_int, _: *mut c_void) -> curl_socket_t {
+    // SAFETY: Every easy handle that has this callback passes the callback state of the multi handle that it is in,
+    //         which keeps the state alive. An easy handle only connects while it is in its multi handle.
+    let state = unsafe { &*user_data.cast::<CallbackState>() };
+    let proxy_socket = state
+        .proxy_socket
+        .as_deref()
+        .expect("this is only called back with a proxy socket");
+    match socket::connect_unix(proxy_socket) {
+        Ok(socket) => socket::into_raw(socket),
+        Err(error) => {
+            ak::warnln!("RequestServer: Could not connect to the proxy socket: {error}");
+            CURL_SOCKET_BAD
+        }
+    }
+}
+
+/// Keeps libcurl from connecting the socket that `on_open_socket` gave it.
+unsafe extern "C" fn on_socket_opened(_: *mut c_void, _: curl_socket_t, _: c_int) -> c_int {
+    CURL_SOCKOPT_ALREADY_CONNECTED
 }
 
 unsafe extern "C" fn on_close_socket(user_data: *mut c_void, socket: curl_socket_t) -> c_int {
@@ -369,7 +405,11 @@ pub fn version_info() -> &'static curl_version_info_data {
 
 impl Multi {
     /// Makes a multi handle, which must be made and used inside a `tokio::task::LocalSet`.
-    pub fn new(maximum_connections_per_host: c_long, event_loop_watch: Option<Rc<EventLoopWatch>>) -> Option<Rc<Self>> {
+    pub fn new(
+        maximum_connections_per_host: c_long,
+        event_loop_watch: Option<Rc<EventLoopWatch>>,
+        policy: ConnectionPolicy,
+    ) -> Option<Rc<Self>> {
         // SAFETY: libcurl was initialized before the service started.
         let handle = unsafe { curl_multi_init() };
         // NB: A multi handle opens a socket pair to wake itself, which fails when the process is out of descriptors.
@@ -379,6 +419,7 @@ impl Multi {
         let multi = Rc::new_cyclic(|this| Self {
             handle,
             callback_state: Box::new(CallbackState {
+                proxy_socket: policy.proxy_socket,
                 event_loop_watch,
                 ..CallbackState::default()
             }),
@@ -454,8 +495,49 @@ impl Multi {
         *self.on_done.borrow_mut() = Some(Rc::new(on_done));
     }
 
+    /// Has an easy handle make every connection to the proxy socket, and have the proxy tunnel each to where it goes.
+    fn connect_through_proxy_socket(&self, easy: &Easy) {
+        let callback_state = (&raw const *self.callback_state).cast_mut().cast::<c_void>();
+        // SAFETY: The handle is alive, and the options take callbacks and a pointer for the first of them. That one is
+        //         only called while the easy handle is in the multi handle, which the callback state outlives.
+        let socket_results = unsafe {
+            [
+                curl_easy_setopt(
+                    easy.as_ptr(),
+                    CURLOPT_OPENSOCKETFUNCTION,
+                    on_open_socket as curl_opensocket_callback,
+                ),
+                curl_easy_setopt(easy.as_ptr(), CURLOPT_OPENSOCKETDATA, callback_state),
+                curl_easy_setopt(
+                    easy.as_ptr(),
+                    CURLOPT_SOCKOPTFUNCTION,
+                    on_socket_opened as curl_sockopt_callback,
+                ),
+            ]
+        };
+        let proxy_results = [
+            // NB: The proxy only takes tunnels, while libcurl would send it a plain HTTP request as it is.
+            easy.set_long(CURLOPT_HTTPPROXYTUNNEL, 1),
+            easy.set_long(CURLOPT_PROXYAUTH, CURLAUTH_BASIC),
+            // NB: Unless this is set, libcurl goes by the environment for the hosts that it uses no proxy for.
+            easy.set_string(CURLOPT_NOPROXY, b""),
+            easy.set_long(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1),
+        ];
+        assert!(
+            socket_results
+                .iter()
+                .chain(&proxy_results)
+                .all(|&result| result == CURLE_OK),
+            "libcurl takes what keeps connections on the proxy socket"
+        );
+    }
+
     /// Starts the transfer of an easy handle.
     pub fn add(&self, easy: &Easy) {
+        if self.callback_state.proxy_socket.is_some() {
+            self.connect_through_proxy_socket(easy);
+        }
+
         let callback_state = (&raw const *self.callback_state).cast_mut().cast::<c_void>();
         // SAFETY: Both handles are alive. A connection that the transfer opens keeps the callback and its pointer, and
         //         the callback state outlives every connection of the multi handle.

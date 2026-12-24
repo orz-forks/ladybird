@@ -323,6 +323,24 @@ pub struct HTTP_ProxyConfiguration {
     pub no_proxy: Vec<ByteString>,
 }
 
+/// `HTTP::ProxyCredentials`.
+#[derive(Clone, PartialEq, Eq, Encode, Decode)]
+pub struct HTTP_ProxyCredentials {
+    pub username: ByteString,
+    pub password: ByteString,
+}
+
+// NB: The password is a secret, so it must not end up in a log.
+impl std::fmt::Debug for HTTP_ProxyCredentials {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HTTP_ProxyCredentials")
+            .field("username", &String::from_utf8_lossy(&self.username.0))
+            .field("password", &"…")
+            .finish()
+    }
+}
+
 /// Whether a client may make requests with any network isolation key, or only with the keys of the sites that the UI
 /// process binds it to. Only the UI process's own clients are unrestricted.
 #[repr(u8)]
@@ -425,6 +443,7 @@ impl Requests_CertificateError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum Requests_NetworkError {
     UnableToResolveProxy,
+    ProxyFailed,
     UnableToResolveHost,
     UnableToConnect,
     TimeoutReached,

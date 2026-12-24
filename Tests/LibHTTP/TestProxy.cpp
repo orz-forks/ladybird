@@ -121,3 +121,15 @@ TEST_CASE(no_proxy_matching)
     configuration = configuration_from({ { "all_proxy"sv, "http://proxy"sv }, { "NO_PROXY"sv, "*"sv } });
     EXPECT(!is_proxied("https://example.com/"sv));
 }
+
+TEST_CASE(parse_proxy_credentials)
+{
+    auto credentials = HTTP::ProxyCredentials::parse("_main.http:00ff-A_z"sv);
+    EXPECT(credentials.has_value());
+    EXPECT_EQ(credentials->username, "_main.http"sv);
+    EXPECT_EQ(credentials->password, "00ff-A_z"sv);
+
+    // Whatever a URL would not take as it is could lead a connection to another proxy.
+    for (auto text : { ""sv, "name"sv, ":password"sv, "name:"sv, "name:pass:word"sv, "name:password@host"sv, "na me:password"sv, "name:%70assword"sv, "name:pass/word"sv, "name:password\n"sv })
+        EXPECT(!HTTP::ProxyCredentials::parse(text).has_value());
+}

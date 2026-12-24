@@ -84,6 +84,8 @@ WEBVIEW_API ErrorOr<NonnullRefPtr<WebView::CompositorClient>> launch_compositor_
 // Serves the given site's partitions, or all partitions if site is empty, for the given session.
 WEBVIEW_API ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_process(ByteString const& cache_path, Optional<Utf16String> const& site, BrowsingSession const&, HTTPDiskCacheMode);
 WEBVIEW_API void apply_dns_settings(Requests::RequestControlClient&);
+// Tells a RequestServer how its session reaches the network. Also for a session whose settings changed.
+WEBVIEW_API void apply_session_network_settings(Requests::RequestControlClient&, BrowsingSession const&);
 
 // Launches an ImageDecoder, which is listed with the given site, or with the given process if it serves no site.
 WEBVIEW_API ErrorOr<NonnullRefPtr<ImageDecoderControlClient>> launch_image_decoder_process(u64 owner_child_id, IsPrivate, Optional<Utf16String> const& site, Optional<String> const& container = {});

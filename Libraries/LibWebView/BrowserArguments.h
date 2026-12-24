@@ -46,6 +46,7 @@ struct WEBVIEW_API BrowserArguments {
     Optional<StringView> dns_server_address;
     Optional<StringView> default_time_zone;
     Optional<StringView> proxy_autoconfig_url;
+    Optional<StringView> proxy_socket;
     Optional<u16> dns_server_port;
     bool use_dns_over_tls { false };
     bool enable_test_mode { false };

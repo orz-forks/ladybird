@@ -28,7 +28,7 @@ use tokio::net::UdpSocket;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::curl::{self, Easy, Multi, StringList};
+use crate::curl::{self, ConnectionPolicy, Easy, Multi, StringList};
 use crate::curl_sys::*;
 use crate::server::{Server, SystemResolution};
 use crate::socket::{self, Socket, WatchedSocket};
@@ -790,7 +790,7 @@ impl Resolver {
         if let Some(multi) = &*self.stream_multi.borrow() {
             return Some(multi.clone());
         }
-        let multi = Multi::new(0, None)?;
+        let multi = Multi::new(0, None, ConnectionPolicy::default())?;
         let this = self.this.clone();
         multi.set_on_done(move |done| {
             if let Some(this) = this.upgrade() {

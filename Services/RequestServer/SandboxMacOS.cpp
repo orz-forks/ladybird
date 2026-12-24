@@ -12,7 +12,7 @@
 
 namespace RequestServer {
 
-ErrorOr<void> apply_sandbox(StringView mach_server_name, Vector<ByteString> const& certificates, Vector<ByteString> const& substituted_files, Optional<StringView> disk_cache_directory)
+ErrorOr<void> apply_sandbox(StringView mach_server_name, Vector<ByteString> const& certificates, Vector<ByteString> const& substituted_files, Optional<StringView> disk_cache_directory, Sandbox::NetworkAccess network_access)
 {
     TRY(Sandbox::configure_runtime());
 
@@ -34,7 +34,7 @@ ErrorOr<void> apply_sandbox(StringView mach_server_name, Vector<ByteString> cons
     TRY(Sandbox::add_seatbelt_path_if_exists(paths, "/Library/Preferences/com.apple.networkd.plist"sv, Sandbox::SeatbeltPath::Access::ReadOnly));
 
     // The certificates that this process was told of, the files that it answers requests from, and its disk cache.
-    auto shared_policy = sandbox_policy(certificates, substituted_files, disk_cache_directory);
+    auto shared_policy = sandbox_policy(certificates, substituted_files, disk_cache_directory, network_access);
     for (auto const& path : shared_policy.paths)
         TRY(Sandbox::add_seatbelt_path_if_exists(paths, path.path, path.access));
 

@@ -74,6 +74,8 @@ public:
 
     // What the session uses: its container's, or else the browser's.
     HTTP::ProxyConfiguration const& proxy_configuration() const;
+    // Nothing: requests of the session fail when there is a proxy socket.
+    Optional<HTTP::ProxyCredentials> proxy_credentials() const;
     Vector<String> const& preferred_languages() const;
     Optional<StringView> time_zone() const;
     // A container with a proxy of its own leaves the browser's proxy auto-config script to the others.

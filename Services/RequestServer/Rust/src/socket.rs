@@ -26,6 +26,21 @@ pub fn pair() -> io::Result<(Socket, Socket)> {
     ))
 }
 
+/// Connects to a UNIX socket without waiting: when the backlog of whoever listens there is full, this fails at once.
+#[cfg(unix)]
+pub fn connect_unix(path: &std::path::Path) -> io::Result<Socket> {
+    let socket = Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
+    socket.set_nonblocking(true)?;
+    socket.connect(&socket2::SockAddr::unix(path)?)?;
+    Ok(socket)
+}
+
+/// Fails, as no proxy listens on a UNIX socket here.
+#[cfg(windows)]
+pub fn connect_unix(_: &std::path::Path) -> io::Result<Socket> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 /// Makes a datagram socket that is connected to an address.
 // NB: The socket is not bound first. The system picks its address as it connects, and the macOS sandbox ends a process
 //     that asks to bind.
@@ -82,7 +97,21 @@ pub unsafe fn duplicate_raw(socket: curl_socket_t) -> io::Result<Socket> {
     }
 }
 
-/// Closes a socket that libcurl opened and has asked to have closed.
+/// Gives a socket away to libcurl, which asks for it to be closed once it is done with it.
+pub fn into_raw(socket: Socket) -> curl_socket_t {
+    #[cfg(unix)]
+    {
+        use std::os::fd::IntoRawFd;
+        socket.into_raw_fd()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::IntoRawSocket;
+        socket.into_raw_socket() as curl_socket_t
+    }
+}
+
+/// Closes a socket of libcurl's that it has asked to have closed.
 ///
 /// # Safety
 /// `socket` must be open, and nothing may use it after this.

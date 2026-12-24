@@ -12,12 +12,13 @@
 namespace RequestServer {
 
 // The process that launches a RequestServer reads this as well as the RequestServer itself. The disk cache directory
-// is the only place on disk the RequestServer may write to, and it has none without a disk cache.
-inline Sandbox::Policy sandbox_policy(Vector<ByteString> const& certificates, Vector<ByteString> const& substituted_files, Optional<StringView> disk_cache_directory)
+// is the only place on disk the RequestServer may write to, and it has none without a disk cache. A RequestServer whose
+// connections all go through a proxy socket needs no network access of its own.
+inline Sandbox::Policy sandbox_policy(Vector<ByteString> const& certificates, Vector<ByteString> const& substituted_files, Optional<StringView> disk_cache_directory, Sandbox::NetworkAccess network_access = Sandbox::NetworkAccess::Allowed)
 {
     Sandbox::Policy policy {
         .name = "net"sv,
-        .network_access = Sandbox::NetworkAccess::Allowed,
+        .network_access = network_access,
     };
     for (auto const& certificate : certificates)
         policy.allow(certificate, Sandbox::Access::ReadOnly);

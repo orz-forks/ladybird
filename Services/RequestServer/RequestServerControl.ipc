@@ -54,6 +54,10 @@ endpoint RequestServerControl
     detect_dns_server(ByteString host, u16 port) => async (ByteString server)
 
     set_proxy_configuration(HTTP::ProxyConfiguration proxy_configuration) =|
+    // What the session of this process names itself with to the proxy behind the proxy socket, which every connection
+    // goes through. Nothing if the session has no settings yet: its requests then fail without connecting.
+    // They are secrets: never log them.
+    set_proxy_credentials(Optional<HTTP::ProxyCredentials> credentials) =|
 
     // Synchronous so the exception applies before the UI process reloads.
     trust_certificate(ByteString host, u16 port, ByteString fingerprint, Requests::CertificateError errors, ByteString error_details) => ()

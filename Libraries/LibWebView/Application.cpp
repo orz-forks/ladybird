@@ -523,6 +523,7 @@ void BrowserArguments::add_options(Core::ArgsParser& args_parser)
         },
         .hide_mode = Core::ArgsParser::OptionHideMode::CommandLineAndMarkdown,
     });
+    args_parser.add_option(proxy_socket, "Path to the UNIX socket of the proxy that every connection goes through", "proxy-socket", 0, "path", Core::ArgsParser::OptionHideMode::CommandLineAndMarkdown);
     args_parser.add_option(new_window, "Force opening in a new window", "new-window", 'n');
     args_parser.add_option(private_window, "Make the window opened by --new-window private", "private");
 #if !defined(AK_OS_WINDOWS)
@@ -666,8 +667,20 @@ void BrowserArguments::add_options(Core::ArgsParser& args_parser)
     });
 }
 
+// Helpers inherit variables whose names start like this one's, so it has to go before any of them starts.
+static ErrorOr<Optional<ByteString>> take_proxy_credentials_from_environment()
+{
+    static constexpr auto name = "LADYBIRD_PROXY_CREDENTIALS"sv;
+    // NB: This copies the text, which goes with the variable.
+    auto credentials = Core::Environment::get(name).map([](auto value) { return value.to_byte_string(); });
+    TRY(Core::Environment::unset(name));
+    return credentials;
+}
+
 ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, RequestServerOptions& request_server_options, WebContentOptions& web_content_options)
 {
+    auto proxy_credentials_text = TRY(take_proxy_credentials_from_environment());
+
     if (!dns_server_port.has_value())
         dns_server_port = use_dns_over_tls ? 853 : 53;
 
@@ -702,6 +715,23 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
         return Error::from_string_literal("--profile-tool requires --profile-process");
     if (profile_output.has_value() && selected_profile_tool != ProfileTool::CPU)
         return Error::from_string_literal("--profile-output requires --profile-tool cpu");
+
+    Optional<HTTP::ProxyCredentials> proxy_credentials;
+    if (proxy_socket.has_value()) {
+#if !defined(AK_OS_LINUX)
+        // FIXME: Only Linux has a connect broker, and without one a sandboxed RequestServer cannot reach the socket.
+        return Error::from_string_literal("--proxy-socket is only supported on Linux");
+#endif
+        // The address of a UNIX socket has room for this many bytes, with the null byte that ends its path.
+        static constexpr size_t socket_address_path_size = 108;
+        if (!LexicalPath::is_absolute_path(*proxy_socket) || proxy_socket->length() >= socket_address_path_size)
+            return Error::from_string_literal("--proxy-socket must be an absolute path shorter than 108 bytes");
+        if (proxy_credentials_text.has_value()) {
+            proxy_credentials = HTTP::ProxyCredentials::parse(*proxy_credentials_text);
+            if (!proxy_credentials.has_value())
+                return Error::from_string_literal("LADYBIRD_PROXY_CREDENTIALS must be USERNAME:PASSWORD");
+        }
+    }
 
     browser_options = {
         .urls = {},
@@ -760,7 +790,9 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
         .cache_path = {},
         .http_disk_cache_mode = http_disk_cache_mode,
         .resource_substitution_map_path = resource_substitution_map_path.has_value() ? Optional<ByteString> { *resource_substitution_map_path } : OptionalNone {},
-        .proxy_configuration = HTTP::ProxyConfiguration::from_environment(),
+        .proxy_configuration = proxy_socket.has_value() ? HTTP::ProxyConfiguration {} : HTTP::ProxyConfiguration::from_environment(),
+        .proxy_socket = proxy_socket.map([](auto path) { return path.to_byte_string(); }),
+        .proxy_credentials = move(proxy_credentials),
         .maximum_site_request_servers = maximum_site_request_servers.value_or(RequestServerOptions {}.maximum_site_request_servers),
     };
 
@@ -2326,7 +2358,7 @@ void Application::set_container_settings(String const& container, ContainerSetti
     if (old_settings.proxy != new_settings.proxy) {
         m_request_server_manager->for_each_instance([&](RequestServerInstance& instance) {
             if (instance.session() == session.ptr())
-                instance.control_client().async_set_proxy_configuration(session->proxy_configuration());
+                apply_session_network_settings(instance.control_client(), *session);
             return IterationDecision::Continue;
         });
     }

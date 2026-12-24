@@ -19,6 +19,7 @@
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibMain/Main.h>
+#include <LibSandbox/ConnectBroker.h>
 #include <RequestServer/CertificateBundle.h>
 #include <RequestServer/Sandbox.h>
 #include <RequestServer/ThirdPartyAllocator.h>
@@ -56,6 +57,8 @@ struct RequestServerOptions {
     RequestServerBytes stats_log_directory;
     // The name of the executable, which the stats log gives the process.
     RequestServerBytes process_name;
+    // The UNIX socket of the proxy that every connection goes through, or empty without one.
+    RequestServerBytes proxy_socket;
     bool is_test_mode { false };
     // Whether libcurl wakes every transfer that waits for a connection once one can take more of them.
     bool curl_wakes_all_pending_transfers { false };
@@ -102,6 +105,7 @@ struct SandboxContext {
     StringView mach_server_name;
     Vector<ByteString> const& certificates;
     bool is_disabled { false };
+    Sandbox::NetworkAccess network_access { Sandbox::NetworkAccess::Allowed };
 };
 
 }
@@ -121,7 +125,7 @@ static bool apply_sandbox(void* context, RequestServerBytes const* substituted_f
     if (disk_cache_directory)
         directory = StringView { disk_cache_directory->data, disk_cache_directory->length };
 
-    if (auto result = RequestServer::apply_sandbox(sandbox.mach_server_name, sandbox.certificates, files, directory); result.is_error()) {
+    if (auto result = RequestServer::apply_sandbox(sandbox.mach_server_name, sandbox.certificates, files, directory, sandbox.network_access); result.is_error()) {
         warnln("Could not apply the sandbox: {}", result.error());
         return false;
     }
@@ -144,20 +148,24 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     StringView http_disk_cache_mode;
     StringView resource_map_path;
     StringView cache_path;
+    StringView proxy_socket;
     bool wait_for_debugger = false;
     bool disable_sandbox = false;
     bool enable_test_mode = false;
 
     int crash_report_fd = -1;
+    int connect_broker_fd = -1;
     StringView stats_log_directory;
     Core::ArgsParser args_parser;
     args_parser.add_option(stats_log_directory, "Directory for process statistics (JSON lines)", "stats-log-dir", 0, "path");
     args_parser.add_option(crash_report_fd, "Descriptor for anonymous crash diagnostics", "crash-report-fd", 0, "fd");
+    args_parser.add_option(connect_broker_fd, "Descriptor for the sandbox connection broker", "connect-broker-fd", 0, "fd");
     args_parser.add_option(certificates, "Path to a certificate file", "certificate", 'C', "certificate");
     args_parser.add_option(mach_server_name, "Mach server name", "mach-server-name", 0, "mach_server_name");
     args_parser.add_option(http_disk_cache_mode, "HTTP disk cache mode", "http-disk-cache-mode", 0, "mode");
     args_parser.add_option(resource_map_path, "Path to JSON file mapping URLs to local files", "resource-map", 0, "path");
     args_parser.add_option(cache_path, "Path to the profile cache", "cache-path", 0, "path");
+    args_parser.add_option(proxy_socket, "Path to the UNIX socket of the proxy that every connection goes through", "proxy-socket", 0, "path");
     args_parser.add_option(wait_for_debugger, "Wait for debugger", "wait-for-debugger");
     args_parser.add_option(disable_sandbox, "Disable process sandboxing", "disable-sandbox");
     args_parser.add_option(enable_test_mode, "Enable test mode", "test-mode");
@@ -192,7 +200,14 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
     }
 #endif
 
-    SandboxContext sandbox_context { mach_server_name, certificates, disable_sandbox };
+#if defined(AK_OS_LINUX)
+    // Without the sandbox there is no redirect to the broker, so the socket has to be one that something listens on.
+    if (connect_broker_fd != -1 && !disable_sandbox)
+        Sandbox::set_connect_broker_fd(connect_broker_fd);
+#endif
+
+    auto network_access = proxy_socket.is_empty() ? Sandbox::NetworkAccess::Allowed : Sandbox::NetworkAccess::Denied;
+    SandboxContext sandbox_context { mach_server_name, certificates, disable_sandbox, network_access };
 
     // FIXME: Update RequestServer to support multiple custom root certificates.
     RequestServerOptions options {
@@ -203,6 +218,7 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
         .cache_path = to_ffi(cache_path),
         .stats_log_directory = to_ffi(stats_log_directory),
         .process_name = to_ffi(LADYBIRD_HELPER_PREFIX "net"sv),
+        .proxy_socket = to_ffi(proxy_socket),
         .is_test_mode = enable_test_mode,
 #ifdef LIBCURL_WAKES_ALL_PENDING_TRANSFERS
         .curl_wakes_all_pending_transfers = true,

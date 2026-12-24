@@ -39,6 +39,7 @@
 #include <LibWebView/Utilities.h>
 #include <LibWebView/VideoDecoderServerControlClient.h>
 #include <MediaServer/SandboxPolicy.h>
+#include <RequestServer/BrokeredProxySocket.h>
 #include <RequestServer/SandboxPolicy.h>
 #include <ScreenCaptureServer/SandboxPolicy.h>
 #include <Services/RendererSandboxPolicy.h>
@@ -195,6 +196,38 @@ static Optional<PlatformFeatures::FeatureProcess> feature_process_for(ProcessTyp
 }
 #endif
 
+#if defined(AK_OS_LINUX)
+// A helper that may not create a socket of its own connects to a name nothing listens on, and the broker connects that
+// socket to where the helper is meant to reach. Null for a helper that connects nowhere, or that makes its connections
+// itself.
+static ErrorOr<OwnPtr<Sandbox::ConnectBroker>> create_connect_broker(ProcessType process_type, StringView server_name)
+{
+    if (process_type == ProcessType::RequestServer) {
+        // NB: Only the sandbox redirects connections to the broker, so without it the broker would have nothing to do.
+        auto const& proxy_socket = Application::request_server_options().proxy_socket;
+        if (!proxy_socket.has_value() || Application::browser_options().disable_sandbox == DisableSandbox::Yes)
+            return nullptr;
+        // Without the broker, none of the helper's requests could connect, so it is not launched without one either.
+        return TRY(Sandbox::ConnectBroker::create(ByteString { RequestServer::brokered_proxy_socket_path }, [path = *proxy_socket]() -> ErrorOr<ByteString> { return path; }));
+    }
+
+    if (process_type != ProcessType::AudioServer && process_type != ProcessType::CameraServer)
+        return nullptr;
+
+    // The audio daemon is looked up wherever it is at the time, so it is found without anyone knowing its address in
+    // advance, and found again should it move. The CameraServer reaches the daemon that has the cameras the same way.
+    auto broker = process_type == ProcessType::AudioServer
+        ? Sandbox::ConnectBroker::create(ByteString { AudioServer::brokered_audio_daemon_path }, [] { return audio_daemon_socket_path(); })
+        : Sandbox::ConnectBroker::create(ByteString { CameraServer::brokered_camera_daemon_path }, [] { return camera_daemon_socket_path(); });
+    if (broker.is_error()) {
+        // NB: Without it, the helper finds no daemon, as on a system that has none.
+        warnln("Could not start the {} connection broker: {}", server_name, broker.error());
+        return nullptr;
+    }
+    return broker.release_value();
+}
+#endif
+
 // Spawns the helper with the given function, which returns the Process to keep track of, and returns the helper's
 // identity. The policy is the one the helper enters once it runs, read here for the systems that confine a process from
 // outside.
@@ -288,28 +321,15 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
         }
 #endif
 #if defined(AK_OS_LINUX)
-        OwnPtr<Sandbox::ConnectBroker> connect_broker;
+        auto connect_broker = TRY(create_connect_broker(process_type, server_name));
         OwnPtr<Core::File> connect_broker_child_file;
-
-        // The AudioServer cannot create a socket of its own. It connects to a name nothing listens on, and the
-        // broker connects that socket to the audio daemon wherever it is at the time, so the daemon is found
-        // without anyone knowing its address in advance, and found again should it move.
-        // The CameraServer reaches the daemon that has the cameras the same way.
-        if (process_type == ProcessType::AudioServer || process_type == ProcessType::CameraServer) {
-            auto broker = process_type == ProcessType::AudioServer
-                ? Sandbox::ConnectBroker::create(ByteString { AudioServer::brokered_audio_daemon_path }, [] { return audio_daemon_socket_path(); })
-                : Sandbox::ConnectBroker::create(ByteString { CameraServer::brokered_camera_daemon_path }, [] { return camera_daemon_socket_path(); });
-            if (broker.is_error()) {
-                warnln("Could not start the {} connection broker: {}", server_name, broker.error());
-            } else {
-                connect_broker = broker.release_value();
-                // Reserve a distinct destination so dup2 clears close-on-exec in the child.
-                auto child_fd = TRY(Core::System::fcntl(connect_broker->helper_fd(), F_DUPFD_CLOEXEC, 0));
-                connect_broker_child_file = TRY(Core::File::adopt_fd(child_fd, Core::File::OpenMode::ReadWrite));
-                options.file_actions.append(Core::FileAction::DupFd { .write_fd = connect_broker->helper_fd(), .fd = child_fd });
-                process_arguments.append("--connect-broker-fd"sv);
-                process_arguments.append(ByteString::number(connect_broker_child_file->fd()));
-            }
+        if (connect_broker) {
+            // Reserve a distinct destination so dup2 clears close-on-exec in the child.
+            auto child_fd = TRY(Core::System::fcntl(connect_broker->helper_fd(), F_DUPFD_CLOEXEC, 0));
+            connect_broker_child_file = TRY(Core::File::adopt_fd(child_fd, Core::File::OpenMode::ReadWrite));
+            options.file_actions.append(Core::FileAction::DupFd { .write_fd = connect_broker->helper_fd(), .fd = child_fd });
+            process_arguments.append("--connect-broker-fd"sv);
+            process_arguments.append(ByteString::number(connect_broker_child_file->fd()));
         }
 #endif
 
@@ -672,6 +692,14 @@ void apply_dns_settings(Requests::RequestControlClient& client)
         });
 }
 
+void apply_session_network_settings(Requests::RequestControlClient& client, BrowsingSession const& session)
+{
+    if (Application::request_server_options().proxy_socket.has_value())
+        client.async_set_proxy_credentials(session.proxy_credentials());
+    else
+        client.async_set_proxy_configuration(session.proxy_configuration());
+}
+
 // The files that a resource map has a RequestServer answer requests from, which its sandbox has to let it read. The
 // RequestServer reports what is wrong with a map it cannot read, so one that names no files here is not an error.
 static Vector<ByteString> files_that_requests_are_answered_from(StringView resource_map_path)
@@ -740,7 +768,18 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     if (Application::web_content_options().is_test_mode == IsTestMode::Yes)
         arguments.append("--test-mode"sv);
 
-    auto sandbox_policy = RequestServer::sandbox_policy(request_server_options.certificates, substituted_files, disk_cache_directory.map([](auto const& directory) -> StringView { return directory; }));
+    auto network_access = Sandbox::NetworkAccess::Allowed;
+    if (request_server_options.proxy_socket.has_value()) {
+        arguments.append("--proxy-socket"sv);
+        // NB: Without its sandbox, nothing redirects what the RequestServer connects to.
+        if (Application::browser_options().disable_sandbox == DisableSandbox::Yes)
+            arguments.append(*request_server_options.proxy_socket);
+        else
+            arguments.append(RequestServer::brokered_proxy_socket_path);
+        network_access = Sandbox::NetworkAccess::Denied;
+    }
+
+    auto sandbox_policy = RequestServer::sandbox_policy(request_server_options.certificates, substituted_files, disk_cache_directory.map([](auto const& directory) -> StringView { return directory; }), network_access);
 
     RefPtr<Requests::RequestControlClient> client;
     TRY(launch_helper_process(LADYBIRD_HELPER_PREFIX "net"sv, move(arguments), sandbox_policy, session.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<Process> {
@@ -761,7 +800,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     auto response = send_sync_to_helper<Messages::RequestServerControl::SetWebRequestInterception>(*client, observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns, observed_events.observed_url_patterns);
     if (!response)
         return Error::from_string_literal("The RequestServer ended as it was launched");
-    client->async_set_proxy_configuration(session.proxy_configuration());
+    apply_session_network_settings(*client, session);
     if (!Application::settings().dns_settings().has<SystemDNS>())
         apply_dns_settings(*client);
 

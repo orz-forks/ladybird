@@ -86,6 +86,14 @@ HTTP::ProxyConfiguration const& BrowsingSession::proxy_configuration() const
     return Application::request_server_options().proxy_configuration;
 }
 
+Optional<HTTP::ProxyCredentials> BrowsingSession::proxy_credentials() const
+{
+    // NB: The proxy would take a container that went by these for the ordinary session.
+    if (m_container.has_value())
+        return {};
+    return Application::request_server_options().proxy_credentials;
+}
+
 Vector<String> const& BrowsingSession::preferred_languages() const
 {
     if (m_container_settings.preferred_languages.has_value())

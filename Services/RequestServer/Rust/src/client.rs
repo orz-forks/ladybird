@@ -563,11 +563,12 @@ impl Client {
             );
         }
 
-        let proxy = server
-            .proxy_configuration
-            .borrow()
-            .proxy_for(pending.url.scheme(), Some(&host))
-            .cloned();
+        let proxy = match server.proxy_for(pending.url.scheme(), Some(&host)) {
+            Ok(proxy) => proxy,
+            Err(network_error) => {
+                return self.fail_pending_websocket(server, websocket_id, pending.web_request.as_mut(), network_error);
+            }
+        };
 
         self.keep_lookup_web_request(websocket_id, pending.web_request.take());
         let (this, server) = (self.this.clone(), server.clone());
@@ -732,11 +733,7 @@ impl Client {
         // differently.
         let fetch_url = parsed.serialize(ExcludeFragment::No).to_owned();
 
-        let proxy = server
-            .proxy_configuration
-            .borrow()
-            .proxy_for(parsed.scheme(), Some(&host))
-            .cloned();
+        let proxy = server.proxy_for(parsed.scheme(), Some(&host)).ok()?;
         if let Err(error) = server.resolve_proxy_host(proxy.as_ref()).await {
             if REQUESTSERVER_DEBUG {
                 ak::dbgln!("AIA: Proxy lookup failed for {url}: {error}");

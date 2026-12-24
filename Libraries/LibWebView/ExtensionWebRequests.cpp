@@ -730,6 +730,7 @@ static StringView error_name(Requests::NetworkError network_error)
 {
     switch (network_error) {
     case Requests::NetworkError::UnableToResolveProxy:
+    case Requests::NetworkError::ProxyFailed:
         return "net::ERR_PROXY_CONNECTION_FAILED"sv;
     case Requests::NetworkError::UnableToResolveHost:
         return "net::ERR_NAME_NOT_RESOLVED"sv;

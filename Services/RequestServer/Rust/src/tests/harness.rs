@@ -46,6 +46,7 @@ pub fn default_options() -> Options {
         stats_log: None,
         disk_cache: None,
         certificate_path: None,
+        proxy_socket: None,
         is_test_mode: false,
         resource_substitutions: None,
         curl_wakes_all_pending_transfers: false,

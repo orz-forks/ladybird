@@ -12,6 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
@@ -33,7 +34,7 @@ use crate::aia::clear_aia_state;
 use crate::alternative_services::AlternativeServiceCache;
 use crate::certificate_exceptions::add_certificate_exception;
 use crate::client::{Client, PendingWebSocket, post};
-use crate::curl::Multi;
+use crate::curl::{ConnectionPolicy, Multi};
 use crate::curl_sys::CURL;
 use crate::debug::{REQUESTSERVER_DEBUG, REQUESTSERVER_WIRE_DEBUG};
 use crate::dns::{self, DnsSettings, Resolver};
@@ -72,6 +73,10 @@ const MAX_WEBSOCKETS_PER_CLIENT: usize = 256;
 const MAX_WEBSOCKETS: usize = 1024;
 const MAXIMUM_CONNECTIONS_PER_HOST: c_long = 6;
 
+/// The address that libcurl is told the proxy behind the proxy socket has, which is one for documentation (RFC 5737).
+/// Nothing connects to it.
+const PROXY_SOCKET_PLACEHOLDER: (&[u8], u16) = (b"192.0.2.1", 1);
+
 pub struct Options {
     /// Where statistics about the process are logged, if anywhere.
     pub stats_log: Option<StatsLog>,
@@ -79,6 +84,8 @@ pub struct Options {
     pub disk_cache: Option<DiskCache>,
     /// A file of certificates to trust in place of the system's.
     pub certificate_path: Option<CString>,
+    /// The UNIX socket of the proxy that every connection goes through.
+    pub proxy_socket: Option<PathBuf>,
     /// Whether names under the "test" top-level domain are this machine.
     pub is_test_mode: bool,
     /// The local files that stand in for the responses of some URLs.
@@ -164,7 +171,8 @@ pub struct Server {
     /// The requests whose response bodies the UI process filters, by filter ID.
     response_body_filters: RefCell<HashMap<u64, Weak<RefCell<Request>>>>,
 
-    pub proxy_configuration: RefCell<ProxyConfiguration>,
+    // NB: This does not say when a URL may not be connected to at all, which `proxy_for()` does.
+    proxy_configuration: RefCell<ProxyConfiguration>,
     /// The CURLOPT_RESOLVE entry of each proxy that is given by name, keyed by host and port.
     proxy_resolve_entries: RefCell<HashMap<String, String>>,
     /// Resolves the names of proxies with the system resolver.
@@ -474,7 +482,14 @@ impl Server {
     }
 
     fn make_multi(&self, maximum_connections_per_host: c_long) -> Option<Rc<Multi>> {
-        let multi = Multi::new(maximum_connections_per_host, Some(self.event_loop_watch.clone()))?;
+        let policy = ConnectionPolicy {
+            proxy_socket: self.options.proxy_socket.as_deref().map(Rc::from),
+        };
+        let multi = Multi::new(
+            maximum_connections_per_host,
+            Some(self.event_loop_watch.clone()),
+            policy,
+        )?;
         let weak_server = self.this.clone();
         multi.set_on_done(move |done| {
             if let Some(server) = weak_server.upgrade() {
@@ -629,6 +644,10 @@ impl request_server_control::Handler for Rc<Server> {
     }
 
     fn set_proxy_configuration(&mut self, message: control::SetProxyConfiguration) -> Result<(), Misbehavior> {
+        // NB: The proxy behind the proxy socket decides where connections go on to.
+        if self.has_proxy_socket() {
+            return Ok(());
+        }
         let to_proxy = |proxy: HTTP_Proxy| Proxy {
             kind: match proxy.kind {
                 HTTP_ProxyType::HTTP => ProxyType::Http,
@@ -648,6 +667,36 @@ impl request_server_control::Handler for Rc<Server> {
             https_proxy: configuration.https_proxy.map(to_proxy),
             no_proxy: configuration.no_proxy.into_iter().map(|entry| entry.0).collect(),
         };
+        Ok(())
+    }
+
+    fn set_proxy_credentials(&mut self, message: control::SetProxyCredentials) -> Result<(), Misbehavior> {
+        if !self.has_proxy_socket() {
+            return Ok(());
+        }
+        let configuration = message.credentials.map(|credentials| {
+            let (host, port) = PROXY_SOCKET_PLACEHOLDER;
+            let proxy = |username_suffix: &[u8]| Proxy {
+                kind: ProxyType::Http,
+                host: host.to_vec(),
+                port,
+                userinfo: [
+                    credentials.username.0.as_slice(),
+                    username_suffix,
+                    b":",
+                    credentials.password.0.as_slice(),
+                ]
+                .concat(),
+            };
+            ProxyConfiguration {
+                // NB: A tunnel says nothing about what goes through it, so the username tells the proxy that this is
+                //     for a URL without TLS.
+                http_proxy: Some(proxy(b".http")),
+                https_proxy: Some(proxy(b"")),
+                no_proxy: Vec::new(),
+            }
+        });
+        *self.proxy_configuration.borrow_mut() = configuration.unwrap_or_default();
         Ok(())
     }
 
@@ -1790,6 +1839,22 @@ impl Server {
 
     pub fn uses_configured_dns_server(&self) -> bool {
         self.dns_settings.borrow().server_hostname.is_some()
+    }
+
+    /// Whether every connection goes through the proxy socket, so that there is no route without a proxy.
+    pub fn has_proxy_socket(&self) -> bool {
+        self.options.proxy_socket.is_some()
+    }
+
+    /// The proxy for a URL with the given scheme and serialized host, if it goes through one. Fails when every
+    /// connection goes through the proxy socket and the session has no credentials for it. Nothing may be looked up
+    /// or connected to for the URL then.
+    pub fn proxy_for(&self, scheme: &str, host: Option<&str>) -> Result<Option<Proxy>, Requests_NetworkError> {
+        let proxy = self.proxy_configuration.borrow().proxy_for(scheme, host).cloned();
+        if proxy.is_none() && self.has_proxy_socket() {
+            return Err(Requests_NetworkError::ProxyFailed);
+        }
+        Ok(proxy)
     }
 
     /// Resolves the host of a proxy that is given by name, so that curl does not have to.

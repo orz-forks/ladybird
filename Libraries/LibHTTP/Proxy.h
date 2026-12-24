@@ -40,6 +40,18 @@ struct Proxy {
     ByteString userinfo;
 };
 
+// What a session names itself with to the proxy behind the proxy socket. The password is a secret: never log it.
+struct ProxyCredentials {
+    // "USERNAME:PASSWORD". Neither is empty, and both are only ASCII letters, digits, '-', '_' and '.', which a URL
+    // takes as they are.
+    static Optional<ProxyCredentials> parse(StringView);
+
+    bool operator==(ProxyCredentials const&) const = default;
+
+    ByteString username;
+    ByteString password;
+};
+
 // Proxy environment variables with libcurl precedence.
 class ProxyConfiguration {
 public:
@@ -83,6 +95,12 @@ ErrorOr<void> encode(Encoder&, HTTP::Proxy const&);
 
 template<>
 ErrorOr<HTTP::Proxy> decode(Decoder&);
+
+template<>
+ErrorOr<void> encode(Encoder&, HTTP::ProxyCredentials const&);
+
+template<>
+ErrorOr<HTTP::ProxyCredentials> decode(Decoder&);
 
 template<>
 ErrorOr<void> encode(Encoder&, HTTP::ProxyConfiguration const&);

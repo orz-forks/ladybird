@@ -6,14 +6,17 @@ target_sources(TestLibSandbox PRIVATE TestHelperPolicies.cpp)
 target_include_directories(TestLibSandbox PRIVATE ${LADYBIRD_SOURCE_DIR}/Services)
 
 if (LINUX)
-    # Applies the real sandbox of the image decoder, so it builds its sandbox source.
+    # Applies the real sandboxes of the image decoder and the RequestServer, so it builds their sandbox sources.
     target_sources(TestLibSandbox PRIVATE
         TestFileBroker.cpp
         TestImageDecoderSandbox.cpp
         TestLandlock.cpp
+        TestRequestServerSandbox.cpp
         TestSeccomp.cpp
         ${LADYBIRD_SOURCE_DIR}/Services/ImageDecoder/SandboxLinux.cpp
+        ${LADYBIRD_SOURCE_DIR}/Services/RequestServer/SandboxLinux.cpp
     )
+    target_link_libraries(TestLibSandbox PRIVATE CURL::libcurl OpenSSL::Crypto)
 endif()
 
 if (APPLE)

@@ -109,7 +109,7 @@ static ErrorOr<void> add_certificate_store_paths(Vector<Sandbox::PathRule>& path
     return {};
 }
 
-ErrorOr<void> apply_sandbox(StringView, Vector<ByteString> const& certificates, Vector<ByteString> const& substituted_files, Optional<StringView> disk_cache_directory)
+ErrorOr<void> apply_sandbox(StringView, Vector<ByteString> const& certificates, Vector<ByteString> const& substituted_files, Optional<StringView> disk_cache_directory, Sandbox::NetworkAccess network_access)
 {
     TRY(Sandbox::install_no_new_privileges());
     TRY(Sandbox::configure_runtime());
@@ -121,7 +121,7 @@ ErrorOr<void> apply_sandbox(StringView, Vector<ByteString> const& certificates, 
     // the system resolver reads, like /etc/resolv.conf, are needed here.
 
     // The certificates that this process was told of, the files that it answers requests from, and its disk cache.
-    auto shared_policy = sandbox_policy(certificates, substituted_files, disk_cache_directory);
+    auto shared_policy = sandbox_policy(certificates, substituted_files, disk_cache_directory, network_access);
     for (auto const& path : shared_policy.paths)
         TRY(Sandbox::add_path_if_exists(paths, path.path, path.access));
 
@@ -134,7 +134,12 @@ ErrorOr<void> apply_sandbox(StringView, Vector<ByteString> const& certificates, 
     policy.allow_file_descriptor_operations();
     policy.allow_ipc();
     policy.allow_socket_pairs();
-    policy.allow_network();
+    if (shared_policy.network_access == Sandbox::NetworkAccess::Allowed) {
+        policy.allow_network();
+    } else {
+        // The one connection that is left is the one to the proxy socket, which the Browser makes.
+        policy.broker_unix_socket_connections();
+    }
     policy.allow_common_runtime();
     TRY(policy.install());
 

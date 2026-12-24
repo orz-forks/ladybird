@@ -158,7 +158,13 @@ if (APPLE)
 endif()
 
 if (LINUX)
-    list(APPEND TEST_SOURCES TestAudioDaemonSocket.cpp TestCameraDaemonSocket.cpp TestDesktopPortals.cpp)
+    list(APPEND TEST_SOURCES
+        ProxySocketServers.cpp
+        TestAudioDaemonSocket.cpp
+        TestCameraDaemonSocket.cpp
+        TestDesktopPortals.cpp
+        TestProxySocket.cpp
+    )
 endif()
 
 if (WIN32)
@@ -348,6 +354,10 @@ if (NOT WIN32)
     set_tests_properties(TestClosedTab PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
     add_test(NAME TestSystemColorTheme COMMAND TestLibWebView "system_color_theme*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
     set_tests_properties(TestSystemColorTheme PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
+endif()
+if (LINUX)
+    add_test(NAME TestProxySocket COMMAND TestLibWebView "proxy_socket*" WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+    set_tests_properties(TestProxySocket PROPERTIES TIMEOUT 300 ENVIRONMENT LADYBIRD_SOURCE_DIR=${LADYBIRD_SOURCE_DIR})
 endif()
 
 if (BUILD_TESTING AND NOT WIN32)
