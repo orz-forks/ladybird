@@ -15,6 +15,7 @@
 #include <LibCore/File.h>
 #include <LibCore/System.h>
 #include <LibCore/Timer.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibThreading/Thread.h>
@@ -1376,6 +1377,45 @@ TEST_CASE(old_private_views_cannot_start_downloads_after_reset)
     click_download_link(*view, server.url().serialize(), "late.bin"sv);
     expect_nothing_downloads("an old private view after a reset"sv, recorder);
     EXPECT_EQ(server.request_count(), 1uz);
+}
+
+TEST_CASE(a_download_makes_the_missing_download_directory)
+{
+    Test::HeadlessTestEnvironment environment { "TestMissingDownloadDirectory"sv };
+    auto downloads_directory = LexicalPath::join(environment.directory(), "not"sv, "there"sv).string();
+    VERIFY(setenv("XDG_DOWNLOAD_DIR", downloads_directory.characters(), 1) == 0);
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto view = Test::create_view();
+
+    auto download = [&] {
+        auto count = app->file_downloader().downloads().size();
+        view->run_javascript(R"js(
+            {
+                const link = document.createElement("a");
+                link.href = "data:text/plain,hello";
+                link.download = "hello.txt";
+                document.documentElement.append(link);
+                link.click();
+            }
+        )js"_string);
+        EXPECT(Test::spin_until([&] {
+            auto const& downloads = app->file_downloader().downloads();
+            return downloads.size() > count && !WebView::FileDownloader::status_is_active(downloads.last().status);
+        }));
+        return app->file_downloader().downloads().last();
+    };
+
+    EXPECT_EQ(download().status, WebView::FileDownloader::DownloadStatus::Completed);
+    auto path = LexicalPath::join(downloads_directory, "hello.txt"sv).string();
+    EXPECT(FileSystem::exists(path));
+
+    // A file that is where the directory should be leaves the download without a place.
+    MUST(FileSystem::remove(downloads_directory, FileSystem::RecursionMode::Allowed));
+    (void)MUST(Core::File::open(downloads_directory, Core::File::OpenMode::Write));
+    auto failed = download();
+    EXPECT_EQ(failed.status, WebView::FileDownloader::DownloadStatus::Failed);
+    EXPECT_EQ(failed.destination.string(), path);
+    EXPECT(failed.error.has_value() && failed.error->contains(downloads_directory));
 }
 
 TEST_CASE(navigation_downloads)

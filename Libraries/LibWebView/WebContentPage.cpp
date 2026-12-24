@@ -13,6 +13,7 @@
 #include <AK/ScopeGuard.h>
 #include <LibCore/ElapsedTimer.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/StandardPaths.h>
 #include <LibCore/StatsLog.h>
 #include <LibCore/Timer.h>
 #include <LibFetch/Fetch/Engine/WholeBodyRead.h>
@@ -130,12 +131,16 @@ static JsonObject parse_json(StringView json, StringView name)
     return move(parsed_tree.release_value().as_object());
 }
 
-static Optional<LexicalPath> choose_download_destination_or_report_error(URL::URL const& url, ByteString const& suggested_filename)
+static Optional<LexicalPath> choose_download_destination_or_report_error(BrowsingSession& session, URL::URL const& url, ByteString const& suggested_filename)
 {
     auto destination = Application::the().default_path_for_downloaded_file(suggested_filename);
     if (destination.is_error()) {
-        if (!destination.error().is_errno() || destination.error().code() != ECANCELED)
+        if (!destination.error().is_errno() || destination.error().code() != ECANCELED) {
+            auto downloads_directory = Core::StandardPaths::downloads_directory();
+            Application::the().file_downloader().add_failed_download(session, url, LexicalPath::join(downloads_directory, Web::sanitize_suggested_download_filename(suggested_filename)),
+                MUST(String::formatted("The download folder {} is not available: {}", downloads_directory, destination.error())));
             Application::the().display_error_dialog(ByteString::formatted("Unable to download {}: {}", url, destination.error()));
+        }
         return {};
     }
 
@@ -178,7 +183,7 @@ static bool handle_as_a_download(BrowsingSession& session, URL::URL const& respo
     // NB: A download the user started from the browser's UI saves where the user chose before it was fetched.
     auto destination = chosen_destination.has_value()
         ? Optional<LexicalPath> { chosen_destination->path }
-        : choose_download_destination_or_report_error(response_url, suggested_filename);
+        : choose_download_destination_or_report_error(session, response_url, suggested_filename);
     if (!destination.has_value()) {
         report_download_finished(0, nullptr, "Download destination was not selected"sv);
         return false;

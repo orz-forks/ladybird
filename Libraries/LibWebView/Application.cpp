@@ -4476,9 +4476,12 @@ ErrorOr<LexicalPath> Application::default_path_for_downloaded_file(ByteString co
 {
     auto downloads_directory = Core::StandardPaths::downloads_directory();
 
+    // NB: The user may never have had one, or have removed it since.
     if (!FileSystem::is_directory(downloads_directory)) {
-        dbgln("Unable to find download folder, please ensure {} is a directory or use the XDG_DOWNLOAD_DIR environment variable to set a new download directory", downloads_directory);
-        return Error::from_errno(ENOENT);
+        if (auto result = Core::Directory::create(downloads_directory, Core::Directory::CreateDirectories::Yes); result.is_error()) {
+            dbgln("Unable to create the download folder, please ensure {} can be a directory or use the XDG_DOWNLOAD_DIR environment variable to set a new download directory", downloads_directory);
+            return result.release_error();
+        }
     }
 
     return unique_download_path(downloads_directory, Web::sanitize_suggested_download_filename(file));

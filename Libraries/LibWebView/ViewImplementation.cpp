@@ -7021,6 +7021,9 @@ void ViewImplementation::save_resource(WebContentPage::NavigationFromPage naviga
         fetch_and_save({});
     } else if (auto path = Application::the().default_path_for_downloaded_file(suggested_filename); !path.is_error()) {
         fetch_and_save(WebContentPage::ChosenDownloadDestination { path.release_value(), FileDownloader::MayReplaceDestination::No });
+    } else {
+        // NB: The download then reports that it has nowhere to go.
+        fetch_and_save({});
     }
 }
 
