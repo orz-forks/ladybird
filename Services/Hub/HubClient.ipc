@@ -12,6 +12,7 @@
 #include <LibGfx/Rect.h>
 #include <LibGfx/SharedImage.h>
 #include <LibGfx/Size.h>
+#include <LibRequests/NetworkError.h>
 #include <LibScreenCapture/ScreenCaptureTypes.h>
 #include <LibURL/Origin.h>
 #include <LibWebCommon/NotificationsAPI/NotificationData.h>
@@ -446,6 +447,8 @@ endpoint HubClient
     app_open_new_tab(Vector<URL::URL> urls) =|
     app_open_new_window(Vector<URL::URL> urls, WebView::IsPrivate is_private) =|
     view_navigation_blocked(u64 view_id, URL::URL url, bool user_initiated) =|
+    // The network failed a top-level navigation, whose error page follows. The URL is where its redirects had led.
+    view_did_fail_to_load(u64 view_id, URL::URL url, Requests::NetworkError error) =|
     view_page_message(u64 view_id, String origin, JsonValue data) =|
     view_evaluate_javascript_result(u64 view_id, u64 request_id, Optional<JsonValue> value, Optional<String> error, u8 error_kind) =|
     pip_open(u64 view_id, u64 owner_view_id, Gfx::IntSize video_size) =|

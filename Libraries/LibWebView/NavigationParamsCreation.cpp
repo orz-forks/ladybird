@@ -370,6 +370,7 @@ void NavigationParamsCreation::fetch_the_next_response()
     m_service_worker_response_body = nullptr;
     m_service_worker_response_has_a_null_body = false;
     m_service_worker_response_has_no_url = false;
+    m_service_worker_answered_with_a_network_error = false;
 
     // 5. If fetchController is null, then set fetchController to the result of fetching request, with
     //    processEarlyHintsResponse set to processEarlyHintsResponse as defined below, processResponse set to
@@ -468,7 +469,8 @@ RefPtr<Web::Fetch::Infrastructure::Response> NavigationParamsCreation::response_
         [](Web::ServiceWorker::FetchEventFallback) -> RefPtr<Web::Fetch::Infrastructure::Response> { return nullptr; },
         // 21.1.2. Return networkError.
         // 22.2. Return networkError.
-        [](Web::ServiceWorker::FetchEventNetworkError) -> RefPtr<Web::Fetch::Infrastructure::Response> {
+        [&](Web::ServiceWorker::FetchEventNetworkError) -> RefPtr<Web::Fetch::Infrastructure::Response> {
+            m_service_worker_answered_with_a_network_error = true;
             return Web::Fetch::Infrastructure::Response::network_error("The service worker did not respond to the fetch event with a response"_string);
         },
         // 24. Return response.
@@ -495,8 +497,10 @@ RefPtr<Web::Fetch::Infrastructure::Response> NavigationParamsCreation::response_
                 descriptor.url_list.clear();
             m_service_worker_response_has_no_url = descriptor.url_list.is_empty();
 
-            if (descriptor.type == Web::Fetch::Infrastructure::Response::Type::Error)
+            if (descriptor.type == Web::Fetch::Infrastructure::Response::Type::Error) {
+                m_service_worker_answered_with_a_network_error = true;
                 return Web::Fetch::Infrastructure::Response::network_error("The service worker responded with a network error"_string);
+            }
 
             // https://w3c.github.io/ServiceWorker/#fetch-event-respondwith
             // 10.2.5.7. Set potentialResponse's body to a new body whose stream is newStream.
@@ -993,6 +997,10 @@ void NavigationParamsCreation::finish()
             return Utf16String::from_utf8(error_message);
         });
         m_result.was_canceled_by_embedder = m_network_loader->canceled_a_load();
+        m_result.network_error = m_network_loader->network_error();
+        // NB: The service worker's process made the request, and the error it got stays there.
+        if (!m_result.network_error.has_value() && m_service_worker_answered_with_a_network_error)
+            m_result.network_error = Requests::NetworkError::Unknown;
         complete();
         return;
     }

@@ -9,6 +9,7 @@
 #include <LibFetch/Fetch/Infrastructure/FetchTimingInfo.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Responses.h>
+#include <LibRequests/NetworkError.h>
 #include <LibWebCommon/HTML/NavigationPopulationRequest.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
 #include <LibWebView/NavigationRequest.h>
@@ -43,6 +44,9 @@ struct NavigationPopulationResult {
     Optional<URL::URL> failed_url {};
     String blob_content_script_origin {};
     bool was_canceled_by_embedder { false };
+    // What the network failed the navigation's last request with. Unknown if a service worker's response says that it
+    // failed. Navigation params that are null for another reason, such as a policy, come without one.
+    Optional<Requests::NetworkError> network_error {};
 };
 
 }

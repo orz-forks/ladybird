@@ -354,11 +354,17 @@ void NavigationLoader::process_navigation_response()
             complete_population(m_population_page);
             return;
         }
-        populate_document(Web::HTML::NavigationErrorPage {
-                              .failed_url = m_result->failed_url.value_or(m_request.history_entry.url),
-                              .message = error->value_or("Unknown error"_utf16),
-                          },
-            IsNavigationFailure::Yes);
+        Web::HTML::NavigationErrorPage error_page {
+            .failed_url = m_result->failed_url.value_or(m_request.history_entry.url),
+            .message = error->value_or("Unknown error"_utf16),
+        };
+        if (auto view = navigable.top_level_traversable().view(); m_result->network_error.has_value() && navigable.is_top_level_traversable() && view.has_value()) {
+            view->did_fail_to_load(error_page.failed_url, *m_result->network_error);
+            // NB: The embedder may have started another navigation, which canceled this one.
+            if (!m_population_completion_steps || !m_navigable)
+                return;
+        }
+        populate_document(move(error_page), IsNavigationFailure::Yes);
         return;
     }
     auto blocked = check_whether_the_response_creates_its_document(navigable, navigation_response_violation_reporter(navigable));

@@ -465,6 +465,8 @@ void View::forward_callbacks_to_ui(bool is_tab)
             ui->send<Messages::HubClient::ViewNavigationBlocked>(view_id(), url, user_involvement == Web::HTML::UserNavigationInvolvement::Activation);
     };
 
+    on_load_failure = forward_event<Messages::HubClient::ViewDidFailToLoad>(*this);
+
     on_page_message = [this](URL::Origin const& origin, JsonValue const& data) {
         if (auto* ui = ConnectionFromUI::the())
             ui->send<Messages::HubClient::ViewPageMessage>(view_id(), origin.serialize(), data);

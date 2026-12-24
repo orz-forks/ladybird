@@ -970,6 +970,11 @@ void HubConnection::view_navigation_blocked(u64, URL::URL, bool)
 {
 }
 
+// NB: The page that says so is enough for the browser's own views.
+void HubConnection::view_did_fail_to_load(u64, URL::URL, Requests::NetworkError)
+{
+}
+
 void HubConnection::view_page_message(u64, String, JsonValue)
 {
 }

@@ -10,6 +10,7 @@
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/TCPServer.h>
 #include <LibCore/Timer.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
@@ -29,6 +30,12 @@ public:
     URL::URL url(StringView host, StringView path) const { return m_server.url(host, path); }
 
     u16 port() const { return *url("127.0.0.1"sv, "/"sv).port(); }
+
+    // Where no server listens. Unlike port 1, fetch lets requests to the port through.
+    URL::URL url_of_closed_port(StringView host) const
+    {
+        return URL::Parser::basic_parse(ByteString::formatted("http://{}:{}/", host, m_closed_port)).release_value();
+    }
 
     Web::OriginPattern origin(StringView host) const
     {
@@ -63,6 +70,27 @@ private:
         // No server listens where this redirect ends.
         if (path == "/redirect-to-nowhere"sv)
             return { .status = "302 Found"sv, .headers = "Location: http://localhost:1/\r\n"sv };
+        if (path == "/redirect-to-closed-port"sv) {
+            m_response_text = ByteString::formatted("Location: {}\r\n", url_of_closed_port("localhost"sv));
+            return { .status = "302 Found"sv, .headers = m_response_text };
+        }
+        if (path == "/frame-of-closed-port"sv) {
+            m_response_text = ByteString::formatted("<!DOCTYPE html><title>Frame</title><iframe src=\"{}\"></iframe>", url_of_closed_port("localhost"sv));
+            return { .body = m_response_text };
+        }
+        if (path == "/register-worker"sv) {
+            return { .body = "<!DOCTYPE html><title>Registering</title><script>navigator.serviceWorker.register('/worker.js')"
+                             ".then(() => navigator.serviceWorker.ready).then(() => { document.title = 'Registered'; });</script>"sv };
+        }
+        if (path == "/worker.js"sv) {
+            m_response_text = ByteString::formatted("addEventListener('fetch', event => {{ switch (new URL(event.request.url).pathname) {{"
+                                                    "case '/worker-fetches': event.respondWith(fetch('{}', {{ mode: 'no-cors' }})); break;"
+                                                    "case '/worker-fails': event.respondWith(Response.error()); break;"
+                                                    "case '/worker-answers': event.respondWith(new Response('<title>Worker</title>', {{ headers: {{ 'Content-Type': 'text/html' }} }})); break;"
+                                                    "}} }});",
+                url_of_closed_port("127.0.0.1"sv));
+            return { .content_type = "text/javascript"sv, .body = m_response_text };
+        }
         // A page that moves to another origin once moves_out is set.
         if (path == "/moving"sv)
             return moves_out ? redirect("localhost"sv, "/other"sv) : Test::PageResponse { .body = "<!DOCTYPE html><title>Moving</title>"sv };
@@ -87,6 +115,14 @@ private:
         return { .status = "302 Found"sv, .headers = m_response_text };
     }
 
+    static u16 port_without_a_server()
+    {
+        auto server = MUST(Core::TCPServer::try_create());
+        MUST(server->listen(IPv4Address { 127, 0, 0, 1 }, 0));
+        return *server->local_port();
+    }
+
+    u16 m_closed_port { port_without_a_server() };
     // What a response made from the port holds until it is sent.
     ByteString m_response_text;
     Test::PageServer m_server { [this](StringView path) { return respond(path); } };
@@ -162,6 +198,49 @@ Blocked expect_blocked(StringView what, WebView::ViewImplementation& view, Navig
     wait_for(ByteString::formatted("{} to be refused", what), [&] { return blocked.has_value(); });
     view.on_navigation_blocked = nullptr;
     return blocked.release_value();
+}
+
+struct LoadFailure {
+    URL::URL url;
+    Requests::NetworkError error;
+};
+
+// Runs code that starts a load, and returns the failures that the view told of before the load finished.
+template<typename Navigate>
+Vector<LoadFailure> failures_of(StringView what, WebView::ViewImplementation& view, Navigate navigate)
+{
+    Vector<LoadFailure> failures;
+    bool finished = false;
+    view.on_load_failure = [&](URL::URL const& url, Requests::NetworkError error) {
+        EXPECT(!finished);
+        failures.append({ url, error });
+    };
+    view.on_load_finish = [&](URL::URL const&) { finished = true; };
+    navigate();
+    wait_for(ByteString::formatted("{} to finish", what), [&] { return finished && !view.is_loading(); });
+    view.on_load_finish = nullptr;
+    view.on_load_failure = nullptr;
+    return failures;
+}
+
+void expect_no_failure(WebView::ViewImplementation& view, URL::URL const& url)
+{
+    auto what = url.serialize();
+    auto failures = failures_of(what, view, [&] { view.load_from_browser_ui(url); });
+    if (!failures.is_empty()) {
+        warnln("FAIL: {} told of {} at {}", url, Requests::network_error_to_string(failures[0].error), failures[0].url);
+        VERIFY_NOT_REACHED();
+    }
+}
+
+void expect_failure(Vector<LoadFailure> const& failures, URL::URL const& url, Requests::NetworkError error)
+{
+    if (failures.size() != 1 || failures[0].url != url || failures[0].error != error) {
+        warnln("FAIL: the view told of {} failures, not of one at {}: {}", failures.size(), url, Requests::network_error_to_string(error));
+        for (auto const& failure : failures)
+            warnln("    {}: {}", failure.url, Requests::network_error_to_string(failure.error));
+        VERIFY_NOT_REACHED();
+    }
 }
 
 struct Evaluation {
@@ -480,6 +559,61 @@ void init_scripts_and_messages(Core::AnonymousBuffer const& theme, TestServer co
     view->on_page_message = nullptr;
 }
 
+void load_failures_are_told(Core::AnonymousBuffer const& theme, TestServer const& server)
+{
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    wait_for("the initial about:blank to load"sv, [&] { return !view->is_loading(); });
+    auto page = server.url("127.0.0.1"sv, "/page"sv);
+    auto closed = server.url_of_closed_port("localhost"sv);
+
+    auto redirected = failures_of("a redirect to a closed port"sv, *view, [&] { view->load_from_browser_ui(server.url("127.0.0.1"sv, "/redirect-to-closed-port"sv)); });
+    expect_failure(redirected, closed, Requests::NetworkError::UnableToConnect);
+    expect_url(*view, closed);
+    auto reloaded = failures_of("a reload of a closed port"sv, *view, [&] { view->reload(); });
+    expect_failure(reloaded, closed, Requests::NetworkError::UnableToConnect);
+    expect_no_failure(*view, page);
+    auto traversed = failures_of("a traversal to a closed port"sv, *view, [&] { view->traverse_the_history_by_delta(-1); });
+    expect_failure(traversed, closed, Requests::NetworkError::UnableToConnect);
+    outln("a load, a reload and a traversal that the network fails are told, where their redirects had led");
+
+    // An empty response of an HTTP error, a port that fetch blocks, and a frame.
+    expect_no_failure(*view, server.url("127.0.0.1"sv, "/missing"sv));
+    expect_no_failure(*view, server.url("127.0.0.1"sv, "/redirect-to-nowhere"sv));
+    expect_no_failure(*view, server.url("127.0.0.1"sv, "/frame-of-closed-port"sv));
+    expect_value(*view, "window.length"sv, "1"sv);
+    expect_no_failure(*view, page);
+    outln("an error page that the network has no part in is not told, nor one in a frame");
+
+    bool failed = false;
+    view->on_load_failure = [&](auto const&, auto) { failed = true; };
+    view->set_app_settings({ .allowed_origins = Vector { server.origin("127.0.0.1"sv) }, .init_scripts = {}, .messaging_origins = {} });
+    auto blocked = expect_blocked("a redirect to a closed port of another origin"sv, *view, [&] { view->load_from_browser_ui(server.url("127.0.0.1"sv, "/redirect-to-closed-port"sv)); });
+    EXPECT_EQ(blocked.url, closed);
+    expect_url(*view, page);
+    EXPECT(!failed);
+    view->set_app_settings({ .allowed_origins = {}, .init_scripts = {}, .messaging_origins = {} });
+    outln("a navigation that the view refuses is not told as a failure");
+
+    auto other = server.url("localhost"sv, "/other"sv);
+    view->on_load_failure = [&](auto const&, auto) { view->load_from_browser_ui(other); };
+    view->load_from_browser_ui(closed);
+    wait_for("the load that the failure starts"sv, [&] { return view->url() == other && !view->is_loading(); });
+    expect_title(*view, "Other"sv);
+    view->on_load_failure = nullptr;
+    outln("the embedder may load another page instead");
+
+    // The worker answers for its origin from here on.
+    load(*view, server.url("127.0.0.1"sv, "/register-worker"sv));
+    expect_title(*view, "Registered"sv);
+    expect_no_failure(*view, server.url("127.0.0.1"sv, "/worker-answers"sv));
+    expect_title(*view, "Worker"sv);
+    for (auto path : { "/worker-fetches"sv, "/worker-fails"sv }) {
+        auto url = server.url("127.0.0.1"sv, path);
+        expect_failure(failures_of(path, *view, [&] { view->load_from_browser_ui(url); }), url, Requests::NetworkError::Unknown);
+    }
+    outln("a service worker's failure is told without its error");
+}
+
 }
 
 TEST_CASE(app_web_view)
@@ -498,4 +632,5 @@ TEST_CASE(app_web_view)
     evaluation_answers_with_json(theme, server);
     evaluation_keeps_to_the_origins_asked_for(theme, server);
     init_scripts_and_messages(theme, server);
+    load_failures_are_told(theme, server);
 }

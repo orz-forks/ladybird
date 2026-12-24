@@ -1229,6 +1229,12 @@ void ViewImplementation::did_refuse_top_level_navigation(URL::URL const& url, We
         on_navigation_blocked(url, user_involvement);
 }
 
+void ViewImplementation::did_fail_to_load(URL::URL const& url, Requests::NetworkError error)
+{
+    if (on_load_failure)
+        on_load_failure(url, error);
+}
+
 void ViewImplementation::evaluate_javascript(u64 request_id, String source, Optional<Vector<Web::OriginPattern>> origins)
 {
     auto page = has_traversable() ? traversable().display_page() : nullptr;

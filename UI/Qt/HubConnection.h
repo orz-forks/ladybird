@@ -84,6 +84,7 @@ private:
     virtual void app_open_new_tab(Vector<URL::URL> urls) override;
     virtual void app_open_new_window(Vector<URL::URL> urls, WebView::IsPrivate is_private) override;
     virtual void view_navigation_blocked(u64 view_id, URL::URL url, bool user_initiated) override;
+    virtual void view_did_fail_to_load(u64 view_id, URL::URL url, Requests::NetworkError error) override;
     virtual void view_page_message(u64 view_id, String origin, JsonValue data) override;
     virtual void view_evaluate_javascript_result(u64 view_id, u64 request_id, Optional<JsonValue> value, Optional<String> error, u8 error_kind) override;
     virtual void pip_open(u64 view_id, u64 owner_view_id, Gfx::IntSize video_size) override;

@@ -22,6 +22,7 @@
 #include <LibFetch/Fetch/Infrastructure/FetchParams.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Responses.h>
+#include <LibRequests/NetworkError.h>
 #include <LibWebCommon/Fetch/Engine/Ids.h>
 #include <LibWebCommon/Fetch/Engine/NetworkActivity.h>
 #include <LibWebCommon/Loader/LoaderConfigSnapshot.h>
@@ -113,6 +114,10 @@ public:
     // Whether the embedder canceled a request that it loaded, as a blocking listener does.
     bool canceled_a_load() const { return m_canceled_a_load; }
 
+    // What the network failed the last load with, if that load got no response. A load that was not let onto the network
+    // has none, nor has one whose response broke off.
+    Optional<Requests::NetworkError> network_error() const { return m_network_error; }
+
     // The client of the request it loaded last over the network.
     RefPtr<PartitionedRequestServerClient> const& client() const { return m_client; }
 
@@ -136,6 +141,9 @@ private:
     ResourceRequesterID m_resource_requester_id { next_resource_requester_id() };
     bool m_requester_closed { false };
     bool m_canceled_a_load { false };
+    // The request that has no response yet, whose end without one is what fails the load.
+    Optional<Web::Fetch::Engine::TransportId> m_unanswered_request;
+    Optional<Requests::NetworkError> m_network_error;
     RefPtr<PartitionedRequestServerClient> m_client;
     bool m_disk_cache_enabled_for_testing { false };
     Optional<HTTP::Cookie::SameSiteStatus> m_silent_auth_cookie_status;

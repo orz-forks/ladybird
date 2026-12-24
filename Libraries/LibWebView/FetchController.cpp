@@ -207,6 +207,8 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NetworkLoader::load(Web::Fetc
 {
     auto const& url = request.url().value();
     request.start_timer();
+    m_unanswered_request = {};
+    m_network_error = {};
 
     if (!url.scheme().is_one_of("http"sv, "https"sv) && content_blocking_enabled_for_url(request.top_level_creation_url())) {
         auto source_url = request.source_url().value_or(url);
@@ -254,6 +256,7 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NetworkLoader::load_over_the_
     if (!m_client || m_client->sites() != sites || !m_client->client().is_open()) {
         auto client = m_client_provider(sites);
         if (client.is_error()) {
+            m_network_error = Requests::NetworkError::RequestServerDied;
             on_complete(false, {}, "RequestServer is currently unavailable"sv, {});
             return nullptr;
         }
@@ -276,14 +279,18 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NetworkLoader::load_over_the_
     }
     auto protocol_request = client->client().start_request(request.method(), request.url().value(), request.same_site_context(), *headers, request.body(), request.cache_mode(), request.include_credentials(), transfer_lease, {}, Requests::RequestClient::CacheMissNotification::No, originating_page_id, request.network_isolation_key(), request.web_request_type(), request.web_request_document_url(), {}, {}, request.redirect_chain_id(), request.allows_http_authentication(), request.authentication_entry_id());
     if (!protocol_request) {
+        m_network_error = Requests::NetworkError::RequestServerDied;
         on_complete(false, {}, "Failed to start network request"sv, {});
         return nullptr;
     }
 
     auto network_transport = Web::Fetch::Engine::NetworkTransportHandle::create(*protocol_request);
+    m_unanswered_request = network_transport->id();
 
     // NB: The request's callbacks keep its client, which its RequestServer counts while they live.
-    auto protocol_headers_received = [on_headers_received = move(on_headers_received), network_transport](auto const& response_headers, auto status_code, auto const& reason_phrase, auto cache_state) {
+    auto protocol_headers_received = [self = NonnullRefPtr { *this }, on_headers_received = move(on_headers_received), network_transport](auto const& response_headers, auto status_code, auto const& reason_phrase, auto cache_state) {
+        if (self->m_unanswered_request == network_transport->id())
+            self->m_unanswered_request = {};
         on_headers_received(network_transport.ptr(), response_headers, move(status_code), reason_phrase, cache_state);
     };
     auto protocol_data_received = [on_data_received = move(on_data_received), network_transport](auto data) {
@@ -292,6 +299,9 @@ RefPtr<Web::Fetch::Engine::NetworkTransportHandle> NetworkLoader::load_over_the_
     auto protocol_complete = [self = NonnullRefPtr { *this }, on_complete = move(on_complete), network_transport, client](u64 total_size, Requests::RequestTimingInfo const& timing_info, Optional<Requests::NetworkError> const& network_error) {
         if (network_error == Requests::NetworkError::CanceledByEmbedder)
             self->m_canceled_a_load = true;
+        // NB: The end of a redirect that a later load followed says nothing about that load.
+        if (self->m_unanswered_request == network_transport->id())
+            self->m_network_error = network_error;
         NetworkRequestEnd network_request_end {
             .request_id = network_transport->request_id(),
             .transport_id = network_transport->id(),

@@ -144,6 +144,8 @@ private:
     bool m_cancelled { false };
     // Whether the response is one of a service worker that has no URL of the origin of the request.
     bool m_service_worker_response_has_no_url { false };
+    // Whether a service worker answered with a network error, as it does when a fetch of its own failed.
+    bool m_service_worker_answered_with_a_network_error { false };
     bool m_is_prompting_for_credentials { false };
     Optional<u64> m_authentication_request;
     Optional<AuthenticationStore::EntryId> m_authentication_entry_of_the_prompt;

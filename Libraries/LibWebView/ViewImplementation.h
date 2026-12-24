@@ -374,6 +374,9 @@ public:
     // and of where its redirects end.
     virtual bool allows_top_level_navigation(URL::URL const&) const;
     virtual void did_refuse_top_level_navigation(URL::URL const&, Web::HTML::UserNavigationInvolvement);
+    // The network failed a top-level navigation, reload or history traversal, which gets an error page. The URL is where
+    // its redirects had led.
+    void did_fail_to_load(URL::URL const&, Requests::NetworkError);
 
     // Runs source in the top-level document, and answers with on_evaluate_javascript_result. The answer is the
     // completion value, or what a promise it is settles to, as JSON. A document that is of none of the origins given is
@@ -845,6 +848,7 @@ public:
     Function<void(bool is_covered)> on_page_cover_change;
     Function<void()> on_before_browser_initiated_navigation;
     Function<void(URL::URL const&, Web::HTML::UserNavigationInvolvement)> on_navigation_blocked;
+    Function<void(URL::URL const&, Requests::NetworkError)> on_load_failure;
     Function<void(URL::Origin const&, JsonValue const&)> on_page_message;
     Function<void(u64 request_id, Optional<JsonValue> const& value, Optional<String> const& error, u8 error_kind)> on_evaluate_javascript_result;
     Function<void(URL::URL const&, URL::Origin const&, ExternalURLHandler const&, Function<void(bool)>)> on_request_external_url_confirmation;

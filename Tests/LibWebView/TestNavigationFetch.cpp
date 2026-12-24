@@ -147,9 +147,9 @@ public:
         send(MUST(Messages::RequestClient::HeadersBecameAvailable::static_encode(request_id, URL::about_blank(), move(headers), status_code, Optional<String> {}, Requests::CacheState::NotCached, ByteString {}, false)));
     }
 
-    void send_finished(u64 request_id)
+    void send_finished(u64 request_id, Optional<Requests::NetworkError> network_error = {})
     {
-        send(MUST(Messages::RequestClient::RequestFinished::static_encode(request_id, 0, Requests::RequestTimingInfo {}, Optional<Requests::NetworkError> {})));
+        send(MUST(Messages::RequestClient::RequestFinished::static_encode(request_id, 0, Requests::RequestTimingInfo {}, network_error)));
     }
 
 private:
@@ -650,6 +650,121 @@ TEST_CASE(a_request_under_a_proxy_autoconfig_fails_without_a_client)
     spin_until([&] { return outcome->responses.size() == 1; });
 
     EXPECT(outcome->responses[0]->is_network_error());
+    EXPECT(clients.sites.is_empty());
+}
+
+TEST_CASE(load_failures_have_the_error_of_a_request_that_got_no_response)
+{
+    Test::HeadlessTestEnvironment environment { "TestLoadFailuresNoResponse"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+
+    WebView::CanonicalTraversable traversable { { 1, 1 }, initial_history_entry() };
+    (void)give_active_document(traversable, URL::Origin::create_opaque());
+
+    Clients clients;
+    Vector<WebView::NavigationPopulationResult> results;
+    auto direct = fetch_navigation_params(traversable, "http://a.test/"sv, clients, results);
+    auto& a = clients.wait_for_request_server(0);
+    a.send_finished(a.wait_for_request("GET"sv), Requests::NetworkError::ProxyFailed);
+    spin_until([&] { return results.size() == 1; });
+    EXPECT(results[0].navigation_params.has<Web::HTML::NavigationParamsNullOrError>());
+    EXPECT(results[0].network_error == Requests::NetworkError::ProxyFailed);
+
+    auto redirected = fetch_navigation_params(traversable, "http://a.test/"sv, clients, results);
+    redirect(clients.wait_for_request_server(1), "http://b.test/next"sv);
+    auto& b = clients.wait_for_request_server(2);
+    b.send_finished(b.wait_for_request("GET"sv), Requests::NetworkError::UnableToConnect);
+    spin_until([&] { return results.size() == 2; });
+    EXPECT(results[1].network_error == Requests::NetworkError::UnableToConnect);
+    EXPECT_EQ(results[1].failed_url->serialize(), "http://b.test/next"sv);
+
+    // The response decides about the navigation, whatever becomes of its body.
+    auto broken_off = fetch_navigation_params(traversable, "http://a.test/"sv, clients, results);
+    auto& c = clients.wait_for_request_server(3);
+    auto request = c.wait_for_request("GET"sv);
+    c.send_headers(request, 200);
+    c.send_finished(request, Requests::NetworkError::IncompleteContent);
+    spin_until([&] { return results.size() == 3; });
+    EXPECT(results[2].navigation_params.has<WebView::NavigationParams>());
+    EXPECT(!results[2].network_error.has_value());
+}
+
+TEST_CASE(load_failures_have_no_error_of_a_redirect_that_was_followed)
+{
+    Test::HeadlessTestEnvironment environment { "TestLoadFailuresRedirect"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+
+    // The redirect's body breaks off while the navigation has yet to follow it.
+    Clients clients;
+    auto loader = clients.loader();
+    auto outcome = make_ref_counted<Outcome>();
+    auto fetch = WebView::fetch(WebView::Application::default_session(), navigation_request("http://a.test/"sv), loader, FetchController::ResponseBody::LeftInRequestServer, FetchController::ManualRedirects::Processed, recording(outcome));
+    auto& a = clients.wait_for_request_server(0);
+    auto request = a.wait_for_request("GET"sv);
+    a.send_headers(request, 302, { { "Location"sv, "http://b.test:1/"sv } });
+    a.send_finished(request, Requests::NetworkError::IncompleteContent);
+    spin_until([&] { return outcome->responses.size() == 1; });
+    settle();
+    EXPECT(!loader->network_error().has_value());
+
+    // Fetch blocks the port, so there is no request that could fail.
+    fetch->process_the_next_manual_redirect();
+    spin_until([&] { return outcome->responses.size() == 2; });
+    EXPECT(outcome->responses[1]->is_network_error());
+    EXPECT(!loader->network_error().has_value());
+    EXPECT_EQ(clients.sites.size(), 1u);
+}
+
+TEST_CASE(load_failures_tell_that_there_is_no_request_server)
+{
+    Test::HeadlessTestEnvironment environment { "TestLoadFailuresNoRequestServer"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+
+    Clients clients;
+    auto loader = clients.loader();
+    auto outcome = make_ref_counted<Outcome>();
+    auto fetch = WebView::fetch(WebView::Application::default_session(), navigation_request("http://a.test/"sv), loader, FetchController::ResponseBody::LeftInRequestServer, FetchController::ManualRedirects::Processed, recording(outcome));
+    auto& request_server = clients.wait_for_request_server(0);
+    (void)request_server.wait_for_request("GET"sv);
+    request_server.disconnect();
+    spin_until([&] { return outcome->responses.size() == 1; });
+    EXPECT(loader->network_error() == Requests::NetworkError::RequestServerDied);
+
+    // The next load gets another one.
+    auto next_fetch = WebView::fetch(WebView::Application::default_session(), navigation_request("http://a.test/"sv), loader, FetchController::ResponseBody::LeftInRequestServer, FetchController::ManualRedirects::Processed, recording(outcome));
+    auto& replacement = clients.wait_for_request_server(1);
+    replacement.send_headers(replacement.wait_for_request("GET"sv), 200);
+    spin_until([&] { return outcome->responses.size() == 2; });
+    EXPECT(!loader->network_error().has_value());
+
+    auto loader_without_client = NetworkLoader::create([](auto const&) -> ErrorOr<NonnullRefPtr<WebView::PartitionedRequestServerClient>> { return Error::from_string_literal("No client"); }, NetworkLoader::ContentBlocking::Disabled, MayReadLocalFile::No);
+    auto fetch_without_client = WebView::fetch(WebView::Application::default_session(), navigation_request("http://a.test/"sv), loader_without_client, FetchController::ResponseBody::LeftInRequestServer, FetchController::ManualRedirects::Processed, recording(outcome));
+    spin_until([&] { return outcome->responses.size() == 3; });
+    EXPECT(outcome->responses[2]->is_network_error());
+    EXPECT(loader_without_client->network_error() == Requests::NetworkError::RequestServerDied);
+}
+
+TEST_CASE(load_failures_have_no_error_of_a_request_that_is_not_made)
+{
+    Test::HeadlessTestEnvironment environment { "TestLoadFailuresNoRequest"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+
+    WebView::Application::settings().set_custom_content_blocker_filters("||blocked.test^"_string);
+    ScopeGuard clear_filters = [] { WebView::Application::settings().set_custom_content_blocker_filters({}); };
+
+    Clients clients;
+    auto expect_no_error = [&](StringView url, NonnullRefPtr<NetworkLoader> loader) {
+        auto outcome = make_ref_counted<Outcome>();
+        auto fetch = WebView::fetch(WebView::Application::default_session(), navigation_request(url), loader, FetchController::ResponseBody::LeftInRequestServer, FetchController::ManualRedirects::Processed, recording(outcome));
+        spin_until([&] { return outcome->responses.size() == 1; });
+        EXPECT(outcome->responses[0]->is_network_error());
+        EXPECT(!loader->network_error().has_value());
+    };
+    expect_no_error("http://blocked.test/"sv, clients.loader(NetworkLoader::ContentBlocking::Enabled));
+    expect_no_error("http://a.test:1/"sv, clients.loader());
+    auto loader = clients.loader();
+    loader->set_uses_proxy_autoconfig();
+    expect_no_error("http://a.test/"sv, move(loader));
     EXPECT(clients.sites.is_empty());
 }
 
