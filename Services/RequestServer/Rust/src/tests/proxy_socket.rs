@@ -15,7 +15,7 @@ use libipc_rust::wire::ByteString;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 
-use super::alternative_services::serve_first_requests;
+use super::alternative_services::serve_requests;
 use super::certificate_exceptions::{
     CA_CERTIFICATE, DEVICE_NAME_CERTIFICATE, DEVICE_NAME_KEY, options_trusting, start_server,
 };
@@ -27,7 +27,7 @@ use super::harness::{
 use super::network_usage::start_websocket_server;
 use super::scripted_http_server::{AfterLastPiece, ScriptedHttpServer, ServerResponse};
 use super::shared_connections::KeepAliveServer;
-use super::tls_server::{ApplicationProtocol, TlsServer};
+use super::tls_server::{ApplicationProtocol, TlsServer, TlsStream};
 use crate::ipc_types::{
     HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus,
     RequestServer_CacheLevel, RequestServer_SiteBinding, Requests_NetworkError, request_client, request_server,
@@ -840,7 +840,10 @@ fn a_connection_whose_request_was_stopped_is_idle() {
             DEVICE_NAME_CERTIFICATE,
             DEVICE_NAME_KEY,
             ApplicationProtocol::Http2,
-            |stream| serve_first_requests(stream, &[], 1),
+            |stream| {
+                let mut is_first = true;
+                serve_requests(stream, &[], || std::mem::take(&mut is_first));
+            },
         );
         proxy.route("device.test:443", http2_server.port());
         let server = KeepAliveServer::start().await;
@@ -930,5 +933,256 @@ fn without_a_proxy_socket_idle_connections_stay() {
         tokio::time::sleep(3 * SHORT_IDLE_TIMEOUT).await;
         assert_eq!(fetch(&mut client, 2, &server.url()).await, None);
         assert_eq!(server.accepted.get(), 1);
+    });
+}
+
+async fn set_http2_enabled(service: &mut TestService, enabled: bool) {
+    service.post(request_server_control::messages::SetHttp2Enabled { enabled });
+    service.wait_until_messages_are_handled().await;
+}
+
+/// Makes a request, and returns the version of HTTP that the response came over.
+async fn http_version_of(client: &mut TestClient, request_id: u64, url: &str) -> String {
+    client.post(request(request_id, url));
+    let headers = client.wait_for_headers(request_id).await;
+    assert_eq!(client.wait_for_request_to_finish(request_id).await.network_error, None);
+    String::from_utf8(headers.http_version.0).expect("the version is in ASCII")
+}
+
+/// Answers every request with no body, over the version of HTTP that was negotiated.
+fn serve_either_version(stream: &mut TlsStream) {
+    if stream.speaks_http2() {
+        return serve_requests(stream, &[], || true);
+    }
+    while stream.read_request_head().is_some() {
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    }
+}
+
+#[test]
+fn http2_can_be_switched_off() {
+    for has_proxy_socket in [false, true] {
+        let proxy = FakeProxy::start();
+        let directory = TemporaryDirectory::new("proxy-socket");
+        let options = Options {
+            proxy_socket: has_proxy_socket.then(|| proxy.path()),
+            ..options_trusting(Some(CA_CERTIFICATE), &directory)
+        };
+        run_test(options, async |mut service| {
+            set_credentials(&mut service, CREDENTIALS).await;
+            // NB: The server has one connection at a time, so each has to be closed before the next one gets anywhere.
+            let (connected, connections) = std::sync::mpsc::channel();
+            let server = TlsServer::start(
+                DEVICE_NAME_CERTIFICATE,
+                DEVICE_NAME_KEY,
+                ApplicationProtocol::Http2,
+                move |stream| {
+                    let _ = connected.send(stream.speaks_http2());
+                    serve_either_version(stream);
+                },
+            );
+            let authority = format!("device.test:{}", server.port());
+            proxy.route(&authority, server.port());
+            let url = format!("https://{authority}/");
+
+            let mut client = connect_client(&mut service).await;
+            assert_eq!(http_version_of(&mut client, 1, &url).await, "http/2");
+
+            set_http2_enabled(&mut service, false).await;
+            assert_eq!(http_version_of(&mut client, 2, &url).await, "http/1.1");
+
+            set_http2_enabled(&mut service, true).await;
+            assert_eq!(http_version_of(&mut client, 3, &url).await, "http/2");
+            assert_eq!(connections.try_iter().collect::<Vec<_>>(), [true, false, true]);
+            assert_eq!(proxy.connection_count(), if has_proxy_socket { 3 } else { 0 });
+        });
+    }
+}
+
+/// Waits for a TLS client, and returns the versions of HTTP that it offers to speak.
+async fn versions_offered_by_next_client(listener: &TcpListener) -> Vec<&'static str> {
+    let (mut client, _) = listener.accept().await.expect("the server accepts connections");
+    let mut record_header = [0; 5];
+    client.read_exact(&mut record_header).await.expect("a TLS record");
+    let mut client_hello = vec![0; usize::from(u16::from_be_bytes([record_header[3], record_header[4]]))];
+    client
+        .read_exact(&mut client_hello)
+        .await
+        .expect("the rest of the record");
+    // NB: Each version comes after its length. That of HTTP/2 is too short to be told from random bytes by itself.
+    let mut versions = vec![("h2", b"\x02h2\x08http/1.1".as_slice()), ("http/1.1", b"\x08http/1.1")];
+    versions.retain(|(_, bytes)| client_hello.windows(bytes.len()).any(|window| window == *bytes));
+    versions.into_iter().map(|(version, _)| version).collect()
+}
+
+#[test]
+fn preconnects_offer_no_http2_while_it_is_off() {
+    let options = Options {
+        is_test_mode: true,
+        ..default_options()
+    };
+    run_test(options, async |mut service| {
+        let server = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("a local port to listen on");
+        let authority = format!(
+            "device.test:{}",
+            server.local_addr().expect("the address of the server").port()
+        );
+        let mut client = connect_client(&mut service).await;
+        let mut id = 0;
+        for is_enabled in [true, false, true] {
+            set_http2_enabled(&mut service, is_enabled).await;
+            id += 1;
+            client.post(preconnect(id, &format!("https://{authority}/")));
+            let versions = versions_offered_by_next_client(&server).await;
+            assert_eq!(
+                versions,
+                if is_enabled {
+                    &["h2", "http/1.1"][..]
+                } else {
+                    &["http/1.1"]
+                }
+            );
+            // libcurl offers nothing in particular for a WebSocket, which speaks HTTP/1.1.
+            client.post(websocket(id, &format!("wss://{authority}/")));
+            assert!(versions_offered_by_next_client(&server).await.is_empty());
+            client.wait_until_messages_are_handled().await;
+        }
+    });
+}
+
+// libcurl would take a connection for HTTP/1.1 that is open rather than make one for HTTP/2.
+#[test]
+fn http2_comes_back_past_a_connection_that_was_in_use() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let busy_server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Http2,
+            move |stream| {
+                if stream.read_request_head().is_some() {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nh");
+                    let _ = released.recv();
+                    stream.write_all(b"i");
+                    serve_either_version(stream);
+                }
+            },
+        );
+        // NB: The server waits for its thread as it goes away, so this has to go first.
+        let release = release;
+        proxy.route("device.test:443", busy_server.port());
+
+        set_http2_enabled(&mut service, false).await;
+        let mut client = connect_client(&mut service).await;
+        client.post(request(1, "https://device.test/"));
+        assert_eq!(client.wait_for_headers(1).await.http_version.0, b"http/1.1");
+
+        set_http2_enabled(&mut service, true).await;
+        release.send(()).expect("the server still holds the response");
+        assert_eq!(client.wait_for_request_finished(1).await.network_error, None);
+        assert_eq!(client.read_whole_body(1).await, b"hi");
+
+        let server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Http2,
+            serve_either_version,
+        );
+        proxy.route("device.test:443", server.port());
+        assert_eq!(http_version_of(&mut client, 2, "https://device.test/").await, "http/2");
+    });
+}
+
+#[test]
+fn an_open_http2_connection_keeps_nothing_from_http3_while_http2_is_off() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let (received, requests) = std::sync::mpsc::channel();
+        let http2_server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Http2,
+            move |stream| {
+                let mut is_first = true;
+                serve_requests(stream, &[("alt-svc", "h3=\":8443\"")], || {
+                    let _ = received.send(());
+                    std::mem::take(&mut is_first)
+                });
+            },
+        );
+        proxy.route("device.test:443", http2_server.port());
+
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(http_version_of(&mut client, 1, "https://device.test/").await, "http/2");
+        // The connection stays open for this one, which is never answered.
+        client.post(request(2, "https://device.test/"));
+        let mut request_count = 0;
+        client
+            .read_messages_until(|_| {
+                request_count += requests.try_iter().count();
+                request_count == 2
+            })
+            .await;
+        assert_eq!(proxy.connection_count(), 1);
+
+        set_http2_enabled(&mut service, false).await;
+        let server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Http2,
+            serve_either_version,
+        );
+        proxy.route("device.test:443", server.port());
+        proxy.answer_udp("device.test:8443", refusal("503 Service Unavailable"));
+        assert_eq!(
+            http_version_of(&mut client, 3, "https://device.test/").await,
+            "http/1.1"
+        );
+        let tunnels: Vec<_> = proxy.requests().into_iter().map(|request| request.is_udp).collect();
+        assert_eq!(tunnels, [false, true, false]);
+        assert_eq!(proxy.open_tunnels(), 2);
+    });
+}
+
+#[test]
+fn open_http2_connection_is_used_over_an_alternative_through_the_proxy() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Http2,
+            |stream| serve_requests(stream, &[("alt-svc", "h3=\":8443\"")], || true),
+        );
+        proxy.route("device.test:443", server.port());
+        let mut client = connect_client(&mut service).await;
+        for request_id in 1..=2 {
+            assert_eq!(
+                http_version_of(&mut client, request_id, "https://device.test/").await,
+                "http/2"
+            );
+        }
+        assert_eq!(proxy.connection_count(), 1);
     });
 }

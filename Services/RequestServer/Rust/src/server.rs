@@ -145,6 +145,13 @@ pub struct HttpConnections {
     pub without_credentials: Rc<Multi>,
 }
 
+impl HttpConnections {
+    fn close_idle(&self) {
+        self.with_credentials.close_idle_connections();
+        self.without_credentials.close_idle_connections();
+    }
+}
+
 pub struct Server {
     pub control: Arc<Connection<request_server_control::Endpoint, request_server_control_client::Endpoint>>,
     // The control connection stays live until its disconnect reaches the front of the arrival queue.
@@ -179,6 +186,8 @@ pub struct Server {
 
     // NB: This does not say when a URL may not be connected to at all, which `proxy_for()` does.
     proxy_configuration: RefCell<ProxyConfiguration>,
+    /// Whether requests that go to an origin itself may use HTTP/2.
+    pub http2_enabled: Cell<bool>,
     /// The CURLOPT_RESOLVE entry of each proxy that is given by name, keyed by host and port.
     proxy_resolve_entries: RefCell<HashMap<String, String>>,
     /// Resolves the names of proxies with the system resolver.
@@ -554,6 +563,24 @@ impl Server {
         Some(connections)
     }
 
+    /// Has every request that starts from now on connect anew, rather than use a connection that is open.
+    fn abandon_open_http_connections(&self) {
+        // NB: Closing connections may finish requests, which may take their client along.
+        let clients: Vec<_> = self.clients.borrow().values().cloned().collect();
+        let site_connections: Vec<_> = self
+            .site_connections
+            .borrow()
+            .values()
+            .filter_map(Weak::upgrade)
+            .collect();
+        for client in &clients {
+            client.local_connections.close_idle();
+        }
+        for connections in &site_connections {
+            connections.close_idle();
+        }
+    }
+
     pub fn forget_site_connections(&self, site: Utf16String, is_private: bool) {
         self.site_connections.borrow_mut().remove(&(site, is_private));
     }
@@ -734,6 +761,15 @@ impl request_server_control::Handler for Rc<Server> {
             }
         });
         *self.proxy_configuration.borrow_mut() = configuration.unwrap_or_default();
+        Ok(())
+    }
+
+    fn set_http2_enabled(&mut self, message: control::SetHttp2Enabled) -> Result<(), Misbehavior> {
+        // NB: A request that may use HTTP/2 also takes a connection that speaks HTTP/1.1 if one is open. A site that is
+        //     in use would never get back to HTTP/2 that way.
+        if self.http2_enabled.replace(message.enabled) != message.enabled {
+            self.abandon_open_http_connections();
+        }
         Ok(())
     }
 
@@ -2078,6 +2114,7 @@ pub async fn run(control: Transport, options: Options) {
         next_web_request_id: Cell::new(0),
         response_body_filters: RefCell::default(),
         proxy_configuration: RefCell::default(),
+        http2_enabled: Cell::new(true),
         proxy_resolve_entries: RefCell::default(),
         system_resolver: RefCell::default(),
         alternative_services: RefCell::default(),

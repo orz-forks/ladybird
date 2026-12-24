@@ -3557,8 +3557,10 @@ impl Request {
             }
             // NB: A request that must reach an alternative service cannot reuse an open HTTP/2 connection to the
             //     origin. It would wait for a new connection instead, or for the timeout of an alternative that is
-            //     unreachable, so it only goes to the alternative while there is no such connection.
+            //     unreachable, so it only goes to the alternative while there is no such connection. While HTTP/2 is
+            //     off, a connection from before that is of no use to it either way.
             if self.alternative_service.is_some()
+                && self.server.http2_enabled.get()
                 && self.multi.has_http2_connection(
                     self.url.serialized_host().unwrap_or_default(),
                     port_or_default(&self.url),
@@ -3772,6 +3774,10 @@ impl Request {
 
         self.set_url_options();
         self.set_long_option(CURLOPT_CONNECT_ONLY, 1);
+        // NB: libcurl offers HTTP/2 to a server unless it is told not to.
+        if !self.server.http2_enabled.get() {
+            self.set_long_option(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1);
+        }
 
         // Pre-populate the multi's hostcache so libcurl skips its threaded resolver entirely.
         let url_host = self.url.serialized_host().unwrap_or_default().to_owned();
@@ -3874,7 +3880,12 @@ impl Request {
             // NB: By default, libcurl lets a request reuse any multiplexing connection to its host, including an
             //     HTTP/3 connection to an alternative service. A request that is retrying because such a connection
             //     failed must not pick the next one up.
-            self.set_long_option(CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_2TLS);
+            let http_version = if self.server.http2_enabled.get() {
+                CURL_HTTP_VERSION_2TLS
+            } else {
+                CURL_HTTP_VERSION_1_1
+            };
+            self.set_long_option(CURLOPT_HTTP_VERSION, http_version);
         }
 
         // Exclude proxy CONNECT responses from origin headers.

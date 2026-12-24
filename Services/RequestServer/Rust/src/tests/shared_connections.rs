@@ -246,6 +246,36 @@ fn credentials_select_separate_connections_even_for_one_client() {
 }
 
 #[test]
+fn every_pool_connects_anew_once_http2_is_switched() {
+    run_test(default_options(), async |mut service| {
+        let server = KeepAliveServer::start().await;
+        let mut bound = bind(&mut service, SITE, Private::No).await;
+        let mut unrestricted = service.connect_client(Binding::Unrestricted).await;
+        let mut id = 0;
+        // HTTP/2 is on at first.
+        for (enabled, accepted) in [(true, 4), (false, 8), (false, 8), (true, 12)] {
+            service.post(request_server_control::messages::SetHttp2Enabled { enabled });
+            service.wait_until_messages_are_handled().await;
+            for client in [&mut bound, &mut unrestricted] {
+                id += 1;
+                client.post(request(id, &server.url(), Some(SITE)));
+                finish(client, id).await;
+
+                id += 1;
+                client.post(request_server::messages::StartRequest {
+                    include_credentials: Credentials::Yes,
+                    ..request(id, &server.url(), Some(SITE))
+                });
+                let lookup = take_cookie_request(&mut service).await;
+                answer_cookie_request(lookup.1);
+                finish(client, id).await;
+            }
+            assert_eq!(server.accepted.get(), accepted);
+        }
+    });
+}
+
+#[test]
 fn adopted_response_survives_the_navigation_client() {
     run_test(default_options(), async |mut service| {
         let mut server = KeepAliveServer::start().await;

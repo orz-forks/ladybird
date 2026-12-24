@@ -166,7 +166,7 @@ pub struct Client {
         )>,
     >,
     pub is_private: bool,
-    local_connections: HttpConnections,
+    pub local_connections: HttpConnections,
     /// The multi handle that the WebSockets of the client connect in.
     pub websocket_multi: Rc<Multi>,
     pub resolver: Rc<Resolver>,

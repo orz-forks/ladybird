@@ -57,6 +57,7 @@ unsafe extern "C" {
 
     fn TLS_server_method() -> *const SSL_METHOD;
     fn SSL_CTX_use_PrivateKey(context: *mut SSL_CTX, key: *mut EVP_PKEY) -> c_int;
+    fn SSL_get0_alpn_selected(ssl: *const SSL, protocol: *mut *const c_uchar, length: *mut c_uint);
     fn SSL_CTX_set_client_hello_cb(context: *mut SSL_CTX, callback: Option<SSL_client_hello_cb>, argument: *mut c_void);
     fn SSL_CTX_set_alpn_select_cb(
         context: *mut SSL_CTX,
@@ -126,6 +127,18 @@ pub struct TlsStream {
 }
 
 impl TlsStream {
+    /// Whether the client and the server agreed on HTTP/2.
+    pub fn speaks_http2(&self) -> bool {
+        let mut protocol: *const c_uchar = std::ptr::null();
+        let mut length = 0;
+        // SAFETY: The connection is alive, and OpenSSL points at a name of this length, or at nothing, in what belongs
+        //         to the connection.
+        unsafe {
+            SSL_get0_alpn_selected(self.ssl, &raw mut protocol, &raw mut length);
+            ak::slice_from_raw_parts(protocol, length as usize) == b"h2"
+        }
+    }
+
     /// Reads some bytes. Returns nothing once the client has closed the connection, or has sent nothing for too long.
     pub fn read(&mut self, buffer: &mut [u8]) -> Option<usize> {
         // SAFETY: The connection is alive, and this reads at most as many bytes as the buffer holds.
