@@ -53,6 +53,14 @@ void load_page(WebView::HeadlessWebView& view, URL::URL const& url)
     view.on_load_finish = nullptr;
 }
 
+size_t number_of(Vector<ByteString> const& paths, StringView wanted)
+{
+    size_t count = 0;
+    for (auto const& path : paths)
+        count += path == wanted;
+    return count;
+}
+
 enum class NavigatesBy : u8 {
     BrowserUI,
     Script,
@@ -118,4 +126,49 @@ TEST_CASE(closed_tab_ends_its_navigation)
     auto other_view = fixture.create_view();
     load_page(*other_view, page_url);
     expect_every_close_to_end_the_navigation();
+}
+
+// A reload is a session history step, and so is the close, which is queued after it.
+TEST_CASE(closed_tab_ends_its_reload)
+{
+    TestFixture fixture { "TestClosedTabReload"sv };
+    IGNORE_USE_IN_ESCAPING_LAMBDA Vector<ByteString> requests;
+    Test::PageServer server { [&](StringView path) {
+        requests.append(path);
+        return Test::PageResponse {
+            .body = "<!DOCTYPE html><script>onpagehide = () => navigator.sendBeacon('/gone')</script>"sv,
+            .hold = path == "/page"sv && number_of(requests, path) > 1,
+        };
+    } };
+    auto page_url = server.url("127.0.0.1"sv, "/page"sv);
+
+    for (auto reloads : { 1, 2 }) {
+        for (auto reloads_by : { NavigatesBy::BrowserUI, NavigatesBy::Script }) {
+            for (auto closes_by : { ClosesBy::BrowserUI, ClosesBy::Script }) {
+                requests.clear();
+                auto view = fixture.create_view();
+                load_page(*view, page_url);
+                IGNORE_USE_IN_ESCAPING_LAMBDA bool closed = false;
+                view->on_close = [&] { closed = true; };
+
+                for (int i = 0; i < reloads; ++i) {
+                    if (reloads_by == NavigatesBy::BrowserUI)
+                        view->reload();
+                    else
+                        view->run_javascript("location.reload()"_string);
+                }
+                spin_until("the reload's request"sv, [&] { return number_of(requests, "/page"sv) > 1; });
+
+                if (closes_by == ClosesBy::BrowserUI)
+                    view->prepare_for_close_without_prompting()();
+                else
+                    view->run_javascript("window.close()"_string);
+                spin_until("the close"sv, [&] { return closed; });
+                spin_until("the page's pagehide event"sv, [&] { return number_of(requests, "/gone"sv) > 0; });
+                spin_until("the request's cancellation"sv, [&] { return server.held_requests_were_cancelled(); });
+                // The reload after the one that was ended never starts.
+                EXPECT_EQ(number_of(requests, "/page"sv), 2u);
+            }
+        }
+    }
 }

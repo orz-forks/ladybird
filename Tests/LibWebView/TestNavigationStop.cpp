@@ -314,6 +314,41 @@ TEST_CASE(a_stop_from_the_toolbar_abandons_a_traversal)
     expect_stop_during_a_traversal("TestNavigationStopToolbarTraversal"sv, StopFrom::Toolbar, false);
 }
 
+TEST_CASE(a_stop_from_the_toolbar_abandons_a_reload)
+{
+    TestFixture fixture { "TestNavigationStopToolbarReload"sv };
+    IGNORE_USE_IN_ESCAPING_LAMBDA size_t requests = 0;
+    IGNORE_USE_IN_ESCAPING_LAMBDA bool hold = false;
+    Test::PageServer server { [&](StringView) {
+        ++requests;
+        return Test::PageResponse { .body = "<!DOCTYPE html>"sv, .hold = hold };
+    } };
+    auto view = fixture.create_view();
+    auto page_url = server.url("127.0.0.1"sv, "/page"sv);
+    load_page(*view, page_url);
+    auto document_id = view->traversable().active_document().id();
+
+    for (auto from_script : { false, true }) {
+        hold = true;
+        auto requests_before = requests;
+        if (from_script)
+            view->run_javascript("location.reload()"_string);
+        else
+            view->reload();
+        spin_until("the reload's request"sv, [&] { return requests > requests_before; });
+        view->stop_loading();
+        spin_until("the request's cancellation"sv, [&] { return server.held_requests_were_cancelled(); });
+        EXPECT(!view->is_loading());
+        EXPECT_EQ(view->url(), page_url);
+        EXPECT_EQ(view->traversable().active_document().id(), document_id);
+    }
+
+    // The page can still be reloaded.
+    hold = false;
+    view->reload();
+    spin_until("the next reload"sv, [&] { return view->traversable().active_document().id() != document_id; });
+}
+
 TEST_CASE(a_browser_navigation_during_a_cross_site_handoff_preserves_the_intermediate_entry)
 {
     TestFixture fixture { "TestBrowserNavigationDuringHandoff"sv };

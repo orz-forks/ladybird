@@ -872,9 +872,9 @@ void CanonicalTraversable::stop_loading()
     else
         clear_active_document_load();
 
-    // AD-HOC: A browser traversal still fetching its document is abandoned, so that the document does not replace the
-    //         page after the user stopped the load.
-    abandon_browser_traversal_load();
+    // AD-HOC: A browser traversal or a reload still fetching its document is abandoned, so that the document does not
+    //         replace the page after the user stopped the load.
+    abandon_history_load();
 
     // AD-HOC: Navigations waiting for this navigable to change pages are canceled, so that none loads after the user
     //         stopped.
@@ -1367,6 +1367,11 @@ void CanonicalTraversable::did_receive_changing_navigable_history_job_reached_po
         return;
     if (!changing_navigable->population.has<ChangingNavigable::AwaitingPopulation>()) {
         did_fail_history_navigation_population(*operation, *changing_navigable);
+        return;
+    }
+    // NB: See end_history_loads_ahead_of_close().
+    if (has_waiting_close()) {
+        finish_history_operation(operation_id);
         return;
     }
     auto& navigable = changing_navigable->navigable();
@@ -2359,8 +2364,10 @@ void CanonicalTraversable::enqueue_history_operation(NonnullOwnPtr<HistoryOperat
         m_history_traversal_queue.append_session_history_traversal_steps([this, operation = registered->make_weak_ptr()](NonnullRefPtr<Core::Promise<Empty>> promise) {
             run_history_operation_at_queue_position(operation.ptr(), move(promise));
         });
-        if (registered->is_close())
+        if (registered->is_close()) {
             watch_history_steps_ahead_of_close(*registered);
+            end_history_loads_ahead_of_close();
+        }
         return;
     }
 
@@ -2450,7 +2457,9 @@ void CanonicalTraversable::apply_the_reload_history_step(HistoryOperation& opera
     RefPtr entry = navigable.has_value() ? navigable->active_session_history_entry() : nullptr;
     auto const& reload_request = operation.reload_request;
     auto asked_by_another_document = entry && reload_request.has_value() && reload_request->document.has_value() && navigable->active_document().id() != reload_request->document->id;
-    if (!entry || !reload_request.has_value() || asked_by_another_document) {
+    // NB: The document would go with the tab at once, and the page was asked already whether it may be left.
+    auto precedes_close = has_waiting_close();
+    if (!entry || !reload_request.has_value() || asked_by_another_document || precedes_close) {
         // NB: This reload has not set reload pending yet, so any that is set is left alone.
         did_not_apply_reload(parameters.navigable_id, nullptr, reload_navigation_id(operation.operation_id));
         finish_history_operation(operation.operation_id);
@@ -3054,20 +3063,52 @@ void CanonicalTraversable::finish_history_operation(Web::HTML::CrossProcessId op
     Core::deferred_invoke([operation = move(operation)] { });
 }
 
-void CanonicalTraversable::abandon_browser_traversal_load()
+void CanonicalTraversable::abandon_history_load()
 {
-    auto* traversal = ongoing_browser_history_traversal();
-    if (!traversal || !traversal->has_unactivated_load)
+    auto* operation = ongoing_browser_history_traversal();
+    if (!operation) {
+        auto reload = find_value(m_history_operations, [&](auto const& entry) {
+            auto const* parameters = entry.value->parameters.template get_pointer<Web::ReloadHistoryOperationParameters>();
+            return parameters && parameters->navigable_id == id() && entry.value->has_unactivated_load;
+        });
+        if (reload.has_value())
+            operation = reload->value.ptr();
+    }
+    if (!operation || !operation->has_unactivated_load)
         return;
 
     // NB: Once the job has stopped populating, the displayed document may already be unloading.
-    auto* changing_navigable = traversal->pending_changing_job(id());
+    auto* changing_navigable = operation->pending_changing_job(id());
     if (!changing_navigable || changing_navigable->population.has<Empty>())
         return;
 
     // NB: The job set the current entry to its target entry, which a later step to that entry would see as no change.
     set_current_session_history_entry(active_session_history_entry());
-    finish_history_operation(traversal->operation_id);
+    finish_history_operation(operation->operation_id);
+}
+
+// Whether the tab is certain to close once the history steps ahead of the close are over.
+bool CanonicalTraversable::has_waiting_close() const
+{
+    return any_of(m_history_operations, [](auto const& entry) { return entry.value->is_close() && !entry.value->close().steps_started; });
+}
+
+// NB: A step that loads a document holds the close up until the response comes, which can be never, and the document
+//     would go with the tab at once. The steps after it can load one as well; they end as they get to that, see
+//     did_receive_changing_navigable_history_job_reached_population().
+void CanonicalTraversable::end_history_loads_ahead_of_close()
+{
+    while (has_waiting_close()) {
+        auto loading = find_value(m_history_operations, [](auto const& entry) {
+            auto const& algorithm = entry.value->algorithm;
+            return algorithm && any_of(algorithm->changing_navigables(), [](auto const& changing_navigable) {
+                return changing_navigable->has_pending_job() && changing_navigable->population.template has<ChangingNavigable::Populating>();
+            });
+        });
+        if (!loading.has_value())
+            return;
+        finish_history_operation(loading->key);
+    }
 }
 
 bool CanonicalTraversable::has_unactivated_load() const
