@@ -5317,6 +5317,12 @@ void ViewImplementation::finish_closing_browsing_context()
     discard_webdriver_input_commands();
     end_pending_javascript_evaluations();
 
+    // NB: What is loading for the tab ends with it, as it does for a child navigable that is destroyed. A response that
+    //     came later would otherwise get a document in the closed tab, whose page and its process can be gone by then.
+    //     WebDriver BiDi and extensions hear of it while the tab still has its handle and its ID.
+    traversable().end_history_jobs(traversable());
+    traversable().clear_ongoing_navigation();
+
     // https://html.spec.whatwg.org/multipage/document-sequences.html#destroy-a-top-level-traversable
     // 6. Invoke WebDriver BiDi navigable destroyed with traversable.
     auto* webdriver_bidi = WebDriverBiDi::the();
