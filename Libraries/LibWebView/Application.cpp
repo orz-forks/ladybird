@@ -857,7 +857,12 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     m_browser_process = make<BrowserProcess>();
     if (coordinate_browser_process) {
         auto replace_from_before = parsed_arguments.replace_browser_from_before.map([](auto milliseconds) { return UnixDateTime::from_milliseconds_since_epoch(milliseconds); });
-        auto disposition = TRY(m_browser_process->connect(m_browser_options.raw_urls, m_browser_options.new_window, profile().paths().runtime, profile_identity, ui_process_id(), replace_from_before));
+        // NB: A browser that already runs with this profile may not use this proxy socket, and does not say whether it
+        //     does. So it is asked to open nothing. It is still asked, as that is also how to find one that is ending.
+        auto const& raw_urls = m_browser_options.raw_urls;
+        auto disposition = TRY(m_browser_process->connect(uses_proxy_socket() ? Vector<ByteString> {} : raw_urls, m_browser_options.new_window, profile().paths().runtime, profile_identity, ui_process_id(), replace_from_before));
+        if (disposition == BrowserProcess::ProcessDisposition::ExitProcess && uses_proxy_socket() && !raw_urls.is_empty())
+            return Error::from_string_literal("A browser that may not use this proxy socket is already running with this profile, so it was not asked to open anything");
         if (disposition != BrowserProcess::ProcessDisposition::ContinueMainProcess) {
             // NB: Only a browser that starts loads or forgets extensions, and the one that runs already has.
             if (!m_extension_directories.is_empty() || !m_extension_ids_to_forget.is_empty())

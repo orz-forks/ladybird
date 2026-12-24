@@ -8,14 +8,17 @@
 #include "ProxySocketServers.h"
 #include <AK/AnyOf.h>
 #include <AK/Array.h>
+#include <AK/Atomic.h>
 #include <AK/Base64.h>
 #include <AK/HashTable.h>
+#include <AK/MutexProtected.h>
 #include <AK/OwnPtr.h>
 #include <AK/ScopeGuard.h>
 #include <AK/Utf16String.h>
 #include <LibCore/DirIterator.h>
 #include <LibCore/Directory.h>
 #include <LibCore/Environment.h>
+#include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
 #include <LibCore/System.h>
 #include <LibCore/Timer.h>
@@ -32,8 +35,10 @@
 #include <LibRequests/RequestControlClient.h>
 #include <LibRequests/RequestTimingInfo.h>
 #include <LibTest/TestCase.h>
+#include <LibThreading/Thread.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/BrowserProcess.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/HelperProcess.h>
@@ -97,22 +102,103 @@ struct DirectBrowser {
     OwnPtr<Test::HeadlessApplication> application;
 };
 
-// A browser on a German system. The languages of the system do not count in test mode, so it is in none.
-class GermanApplication final : public Test::HeadlessApplication {
-    WEB_VIEW_APPLICATION(GermanApplication)
+// In test mode, the languages of the system do not count, and a browser has no profile that another one could have.
+class ApplicationOutsideTestMode : public Test::HeadlessApplication {
+protected:
+    using Test::HeadlessApplication::HeadlessApplication;
 
-public:
-    explicit GermanApplication(Optional<ByteString> ladybird_binary_path)
-        : Test::HeadlessApplication(move(ladybird_binary_path))
-    {
-    }
-
+private:
     virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions&) override
     {
         browser_options.headless_mode = WebView::HeadlessMode::Test;
         browser_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
     }
+};
+
+// A browser on a German system.
+class GermanApplication final : public ApplicationOutsideTestMode {
+    WEB_VIEW_APPLICATION(GermanApplication)
+
+public:
+    explicit GermanApplication(Optional<ByteString> ladybird_binary_path)
+        : ApplicationOutsideTestMode(move(ladybird_binary_path))
+    {
+    }
+
     virtual Vector<String> platform_preferred_languages() const override { return { "de-DE"_string }; }
+};
+
+// A browser that joins one that already runs with its profile.
+class JoiningApplication final : public ApplicationOutsideTestMode {
+    WEB_VIEW_APPLICATION(JoiningApplication)
+
+public:
+    explicit JoiningApplication(Optional<ByteString> ladybird_binary_path)
+        : ApplicationOutsideTestMode(move(ladybird_binary_path))
+    {
+    }
+
+private:
+    virtual bool should_coordinate_browser_process() const override { return true; }
+};
+
+// What the browser that runs with a profile is asked to open.
+class RunningBrowser {
+    AK_MAKE_NONCOPYABLE(RunningBrowser);
+    AK_MAKE_NONMOVABLE(RunningBrowser);
+
+public:
+    struct Request {
+        bool wants_window { false };
+        Vector<ByteString> urls;
+        bool operator==(Request const&) const = default;
+    };
+
+    explicit RunningBrowser(ByteString const& profile_path)
+    {
+        auto runtime_directory = ByteString::formatted("{}/runtime", profile_path);
+        MUST(Core::Directory::create(runtime_directory, Core::Directory::CreateDirectories::Yes));
+        // NB: The browser that joins it waits for its answer without running an event loop, so it needs a thread.
+        m_thread = Threading::Thread::construct("RunningBrowser"sv, [this, runtime_directory] -> intptr_t {
+            Core::EventLoop event_loop;
+            WebView::BrowserProcess browser_process;
+            auto note = [this](bool wants_window, Vector<URL::URL> const& urls) {
+                Request request { .wants_window = wants_window, .urls = {} };
+                for (auto const& url : urls)
+                    request.urls.append(url.serialize().to_byte_string());
+                m_requests.with_locked([&](auto& requests) { requests.append(move(request)); });
+            };
+            browser_process.on_new_tab = [&](auto const& urls) { note(false, urls); };
+            browser_process.on_new_window = [&](auto const& urls, auto) { note(true, urls); };
+            VERIFY(MUST(browser_process.connect({}, WebView::NewWindow::No, runtime_directory, {}, {}, {})) == WebView::BrowserProcess::ProcessDisposition::ContinueMainProcess);
+            m_is_running.store(true);
+
+            auto timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(5), [] { });
+            timer->start();
+            event_loop.spin_until([&] { return m_should_end.load(); });
+            return 0;
+        });
+        m_thread->start();
+        while (!m_is_running.load())
+            MUST(Core::System::sleep_ms(1));
+    }
+
+    ~RunningBrowser()
+    {
+        m_should_end.store(true);
+        (void)m_thread->join();
+    }
+
+    Vector<Request> requests()
+    {
+        return m_requests.with_locked([](auto const& requests) { return requests; });
+    }
+
+private:
+    MutexProtected<Vector<Request>> m_requests;
+    Atomic<bool> m_is_running { false };
+    Atomic<bool> m_should_end { false };
+    RefPtr<Threading::Thread> m_thread;
 };
 
 enum class Connection {
@@ -566,6 +652,33 @@ TEST_CASE(without_a_proxy_socket_credentials_for_one_are_forgotten)
     auto application = TRY_OR_FAIL(environment.create_application());
     EXPECT(!Core::Environment::has(credentials_variable));
     EXPECT(!WebView::Application::default_session().proxy_credentials().has_value());
+}
+
+// The browser that runs with the profile reaches the network in its own way, which may not be through this proxy.
+TEST_CASE(proxy_socket_has_no_running_browser_open_urls)
+{
+    // NB: The path of the socket that the browsers meet at has to be short.
+    Test::HeadlessTestEnvironment environment { "Join"sv };
+    auto profile_path = ByteString::formatted("{}/p", environment.directory());
+    auto profile_argument = ByteString::formatted("--profile-path={}", profile_path);
+    RunningBrowser running_browser { profile_path };
+    auto join = [&](Vector<StringView> arguments) {
+        arguments.append(profile_argument);
+        return environment.create_application<JoiningApplication>(arguments);
+    };
+    using Request = RunningBrowser::Request;
+
+    EXPECT(!join({ "http://device.test/"sv }).is_error());
+    EXPECT_EQ(running_browser.requests(), (Vector<Request> { { false, { "http://device.test/" } } }));
+
+    EXPECT(join({ "--proxy-socket=/nonexistent/proxy.sock"sv, "http://device.test/"sv }).is_error());
+    EXPECT_EQ(running_browser.requests().size(), 2u);
+    EXPECT(running_browser.requests().last() == (Request { true, {} }));
+
+    // A browser that has nothing to open, as one that an embedder starts, joins as it does without a proxy socket.
+    EXPECT(!join({ "--proxy-socket=/nonexistent/proxy.sock"sv }).is_error());
+    EXPECT_EQ(running_browser.requests().size(), 3u);
+    EXPECT(running_browser.requests().last() == (Request { true, {} }));
 }
 
 // The settings file always has a list of languages, which was made of the system's if the user has never set one.
