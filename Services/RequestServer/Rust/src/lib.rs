@@ -260,6 +260,7 @@ mod entry {
                 .then(|| CString::new(certificate_path).ok())
                 .flatten(),
             proxy_socket: (!proxy_socket.as_os_str().is_empty()).then_some(proxy_socket),
+            idle_connection_timeout: crate::server::IDLE_CONNECTION_TIMEOUT,
             is_test_mode: ffi_options.is_test_mode,
             resource_substitutions,
             curl_wakes_all_pending_transfers: ffi_options.curl_wakes_all_pending_transfers,

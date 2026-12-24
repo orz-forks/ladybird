@@ -22,6 +22,11 @@ use crate::ipc_types::{HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, RequestSe
 /// Answers every request of an HTTP/2 client, on the stream that it came on, with the given fields and no body, until
 /// the client closes the connection.
 fn serve_every_request(stream: &mut TlsStream, response_fields: &[(&str, &str)]) {
+    serve_first_requests(stream, response_fields, usize::MAX);
+}
+
+/// As `serve_every_request()`, but only answers this many requests, and leaves the ones after them hanging.
+pub(super) fn serve_first_requests(stream: &mut TlsStream, response_fields: &[(&str, &str)], request_count: usize) {
     let mut settings = Vec::new();
     append_frame(&mut settings, FRAME_TYPE_SETTINGS, 0, 0, &[]);
     append_frame(&mut settings, FRAME_TYPE_SETTINGS, FLAG_ACK, 0, &[]);
@@ -29,6 +34,7 @@ fn serve_every_request(stream: &mut TlsStream, response_fields: &[(&str, &str)])
         return;
     }
 
+    let mut unanswered_request_count = request_count;
     let mut received = Vec::new();
     let mut offset = 0;
     let mut chunk = [0; 4096];
@@ -50,7 +56,8 @@ fn serve_every_request(stream: &mut TlsStream, response_fields: &[(&str, &str)])
             if received.len() < offset + FRAME_HEADER_SIZE + length {
                 break;
             }
-            if received[offset + 3] == FRAME_TYPE_HEADERS {
+            if received[offset + 3] == FRAME_TYPE_HEADERS && unanswered_request_count > 0 {
+                unanswered_request_count -= 1;
                 let stream_id = u32::from_be_bytes(
                     received[offset + 5..offset + 9]
                         .try_into()

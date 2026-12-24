@@ -15,15 +15,18 @@ use libipc_rust::wire::ByteString;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 
+use super::alternative_services::serve_first_requests;
 use super::certificate_exceptions::{
     CA_CERTIFICATE, DEVICE_NAME_CERTIFICATE, DEVICE_NAME_KEY, options_trusting, start_server,
 };
 use super::fake_proxy::{FakeProxy, authorization, set_credentials};
 use super::harness::{
     TIMEOUT, TemporaryDirectory, TestClient, TestHttpServer, TestService, default_options, header, run_test,
-    start_request, wire_url,
+    start_request, websocket_accept_for_key, wire_url,
 };
 use super::network_usage::start_websocket_server;
+use super::scripted_http_server::{AfterLastPiece, ScriptedHttpServer, ServerResponse};
+use super::shared_connections::KeepAliveServer;
 use super::tls_server::{ApplicationProtocol, TlsServer};
 use crate::ipc_types::{
     HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus,
@@ -659,5 +662,273 @@ fn a_refused_udp_tunnel_is_never_shown() {
         let work = authorization("work", "secret");
         let tcp = (false, "device.test:443".to_owned(), work.clone());
         assert_eq!(asked, [tcp.clone(), (true, "device.test:8443".to_owned(), work), tcp]);
+    });
+}
+
+const SHORT_IDLE_TIMEOUT: Duration = Duration::from_millis(300);
+
+async fn wait_for_open_tunnels(client: &mut TestClient, proxy: &FakeProxy, count: usize) {
+    client.read_messages_until(|_| proxy.open_tunnels() == count).await;
+}
+
+#[test]
+fn idle_connections_are_closed() {
+    let proxy = FakeProxy::start();
+    let options = Options {
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..proxy.options()
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let server = KeepAliveServer::start().await;
+        proxy.route("first.example:80", server.port);
+        proxy.route("second.example:80", server.port);
+        let mut client = connect_client(&mut service).await;
+        for round in 1..=2 {
+            for (request_id, url) in [(1, "http://first.example/"), (2, "http://second.example/")] {
+                assert_eq!(fetch(&mut client, 10 * round + request_id, url).await, None);
+            }
+            wait_for_open_tunnels(&mut client, &proxy, 0).await;
+            assert_eq!(server.accepted.get() as u64, 2 * round);
+        }
+    });
+}
+
+// A client says goodbye before it closes a TLS connection, and waits for the server to do so as well.
+#[test]
+fn an_idle_connection_to_a_silent_tls_server_is_closed() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Unnegotiated,
+            move |stream| {
+                if stream.read_request_head().is_some() {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+                    let _ = stopped.recv();
+                }
+            },
+        );
+        // NB: The server waits for its thread as it goes away, so this has to go first.
+        let _stop = stop;
+        proxy.route("device.test:443", server.port());
+
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(fetch(&mut client, 1, "https://device.test/").await, None);
+        wait_for_open_tunnels(&mut client, &proxy, 0).await;
+    });
+}
+
+#[test]
+fn running_transfers_outlive_idle_connections() {
+    let proxy = FakeProxy::start();
+    let options = Options {
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..proxy.options()
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let mut server = KeepAliveServer::start().await;
+        proxy.route("busy.example:80", server.port);
+        proxy.route("idle.example:80", server.port);
+
+        let mut client = connect_client(&mut service).await;
+        client.post(request(1, "http://busy.example/hold"));
+        let release = server.next_response().await;
+        assert_eq!(fetch(&mut client, 2, "http://idle.example/").await, None);
+        assert_eq!(server.accepted.get(), 2);
+        wait_for_open_tunnels(&mut client, &proxy, 1).await;
+
+        release.send(()).expect("the server still holds the response");
+        assert_eq!(client.wait_for_request_finished(1).await.network_error, None);
+        assert_eq!(client.read_whole_body(1).await, b"hi");
+        // The connection is idle as well from here on.
+        wait_for_open_tunnels(&mut client, &proxy, 0).await;
+    });
+}
+
+#[test]
+fn a_paused_download_outlives_idle_connections() {
+    // More than the service takes in for a client that does not read it.
+    const BODY_SIZE: usize = 24 * 1024 * 1024;
+
+    let proxy = FakeProxy::start();
+    let options = Options {
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..proxy.options()
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let mut response = format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY_SIZE}\r\n\r\n").into_bytes();
+        response.resize(response.len() + BODY_SIZE, b'x');
+        let download_server = TestHttpServer::start(response).await;
+        proxy.route("download.example:80", download_server.port());
+        let server = KeepAliveServer::start().await;
+        proxy.route("idle.example:80", server.port);
+
+        let mut client = connect_client(&mut service).await;
+        client.never_read_response_of(1);
+        client.post(request(1, "http://download.example/"));
+        client.wait_for_headers(1).await;
+        assert_eq!(fetch(&mut client, 2, "http://idle.example/").await, None);
+        wait_for_open_tunnels(&mut client, &proxy, 1).await;
+
+        client.start_reading_response_of(1);
+        assert_eq!(client.wait_for_request_to_finish(1).await.network_error, None);
+        assert_eq!(client.read_whole_body(1).await.len(), BODY_SIZE);
+    });
+}
+
+// A transfer is over once the service has all of the response, however long the client takes to read it.
+#[test]
+fn a_response_that_waits_for_its_client_keeps_no_connection() {
+    // More than fits in the pipe to the client, and less than the service takes in for it.
+    const BODY_SIZE: usize = 1024 * 1024;
+
+    let proxy = FakeProxy::start();
+    let options = Options {
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..proxy.options()
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        // NB: The response takes long enough for the service to look for idle connections in the middle of it, which is
+        //     the only time that it would if the end of the transfer did not count.
+        let server = ScriptedHttpServer::start(|_| {
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {BODY_SIZE}\r\n\r\n");
+            Some(ServerResponse {
+                after_last_piece: AfterLastPiece::StayOpen,
+                ..ServerResponse::in_pieces(head, &[b'x'; BODY_SIZE], BODY_SIZE / 2, 2 * SHORT_IDLE_TIMEOUT)
+            })
+        });
+        proxy.route("origin.example:80", server.port());
+
+        let mut client = connect_client(&mut service).await;
+        client.never_read_response_of(1);
+        client.post(request(1, "http://origin.example/"));
+        client.wait_for_headers(1).await;
+        wait_for_open_tunnels(&mut client, &proxy, 0).await;
+
+        client.start_reading_response_of(1);
+        assert_eq!(client.wait_for_request_to_finish(1).await.network_error, None);
+        assert_eq!(client.read_whole_body(1).await.len(), BODY_SIZE);
+    });
+}
+
+// Stopping a request does not end an HTTP/2 connection.
+#[test]
+fn a_connection_whose_request_was_stopped_is_idle() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let http2_server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Http2,
+            |stream| serve_first_requests(stream, &[], 1),
+        );
+        proxy.route("device.test:443", http2_server.port());
+        let server = KeepAliveServer::start().await;
+        proxy.route("idle.example:80", server.port);
+
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(fetch(&mut client, 1, "https://device.test/").await, None);
+        client.post(request(2, "https://device.test/"));
+        assert_eq!(fetch(&mut client, 3, "http://idle.example/").await, None);
+        wait_for_open_tunnels(&mut client, &proxy, 1).await;
+
+        client.stop_request(2).await;
+        wait_for_open_tunnels(&mut client, &proxy, 0).await;
+        assert_eq!(proxy.connection_count(), 2);
+    });
+}
+
+#[test]
+fn quiet_websockets_are_not_idle() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        // Answers whatever the client sends with a message, which is a text frame.
+        let websocket_server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Unnegotiated,
+            |stream| {
+                let head = stream.read_request_head().unwrap_or_default();
+                let Some(key) = head.lines().find_map(|line| line.strip_prefix("Sec-WebSocket-Key: ")) else {
+                    return;
+                };
+                let accept = websocket_accept_for_key(key);
+                let response = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                     Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                );
+                stream.write_all(response.as_bytes());
+                let mut buffer = [0; 1024];
+                while stream.read(&mut buffer).is_some() {
+                    stream.write_all(b"\x81\x04pong");
+                }
+            },
+        );
+        proxy.route("device.test:443", websocket_server.port());
+        let server = KeepAliveServer::start().await;
+        proxy.route("idle.example:80", server.port);
+
+        let mut client = connect_client(&mut service).await;
+        assert!(connect_websocket(&mut client, 1, "wss://device.test/").await);
+        // A connection that has been idle for less long than the WebSocket shows when enough time has gone by.
+        assert_eq!(fetch(&mut client, 1, "http://idle.example/").await, None);
+        wait_for_open_tunnels(&mut client, &proxy, 1).await;
+
+        client.post(request_server::messages::WebsocketSend {
+            websocket_id: 1,
+            is_text: true,
+            data: b"ping".to_vec(),
+        });
+        let received = client
+            .wait_for(|message| match message {
+                request_client::Message::WebsocketReceived(received) => Some(received.data),
+                _ => None,
+            })
+            .await;
+        assert_eq!(received, b"pong");
+        assert_eq!(proxy.open_tunnels(), 1);
+    });
+}
+
+#[test]
+fn without_a_proxy_socket_idle_connections_stay() {
+    let options = Options {
+        idle_connection_timeout: SHORT_IDLE_TIMEOUT,
+        ..default_options()
+    };
+    run_test(options, async |mut service| {
+        let server = KeepAliveServer::start().await;
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(fetch(&mut client, 1, &server.url()).await, None);
+        tokio::time::sleep(3 * SHORT_IDLE_TIMEOUT).await;
+        assert_eq!(fetch(&mut client, 2, &server.url()).await, None);
+        assert_eq!(server.accepted.get(), 1);
     });
 }

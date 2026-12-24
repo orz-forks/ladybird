@@ -73,6 +73,10 @@ const MAX_WEBSOCKETS_PER_CLIENT: usize = 256;
 const MAX_WEBSOCKETS: usize = 1024;
 const MAXIMUM_CONNECTIONS_PER_HOST: c_long = 6;
 
+/// How long a pool keeps its connections with a proxy socket after its last transfer started or ended. libcurl does not
+/// use one again that was idle for 118 seconds.
+pub const IDLE_CONNECTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// The address that libcurl is told the proxy behind the proxy socket has, which is one for documentation (RFC 5737).
 /// Nothing connects to it.
 const PROXY_SOCKET_PLACEHOLDER: (&[u8], u16) = (b"192.0.2.1", 1);
@@ -86,6 +90,8 @@ pub struct Options {
     pub certificate_path: Option<CString>,
     /// The UNIX socket of the proxy that every connection goes through.
     pub proxy_socket: Option<PathBuf>,
+    /// How long after its last transfer started or ended a pool keeps its connections, with a proxy socket.
+    pub idle_connection_timeout: std::time::Duration,
     /// Whether names under the "test" top-level domain are this machine.
     pub is_test_mode: bool,
     /// The local files that stand in for the responses of some URLs.
@@ -502,8 +508,13 @@ impl Server {
     }
 
     fn make_multi(&self, maximum_connections_per_host: c_long) -> Option<Rc<Multi>> {
+        // NB: The proxy cannot tell a connection that is only kept for later from one in use, and what it runs for a
+        //     session stops once that has no connections. The handles without a limit are for WebSockets, whose
+        //     connections are never kept for later.
+        let closes_idle_connections = self.has_proxy_socket() && maximum_connections_per_host > 0;
         let policy = ConnectionPolicy {
             proxy_socket: self.options.proxy_socket.as_deref().map(Rc::from),
+            idle_timeout: closes_idle_connections.then_some(self.options.idle_connection_timeout),
         };
         let multi = Multi::new(
             maximum_connections_per_host,

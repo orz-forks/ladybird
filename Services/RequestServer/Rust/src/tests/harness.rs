@@ -31,7 +31,7 @@ use crate::ipc_types::{
     request_server, request_server_control, request_server_control_client,
 };
 use crate::request::{MAXIMUM_WAIT_FOR_CACHE, REVALIDATION_STALL_TIMEOUT, WAIT_FOR_CACHE_TIMEOUT};
-use crate::server::{self, Options};
+use crate::server::{self, IDLE_CONNECTION_TIMEOUT, Options};
 use crate::tls;
 
 /// How long a test waits for anything before it fails.
@@ -47,6 +47,7 @@ pub fn default_options() -> Options {
         disk_cache: None,
         certificate_path: None,
         proxy_socket: None,
+        idle_connection_timeout: IDLE_CONNECTION_TIMEOUT,
         is_test_mode: false,
         resource_substitutions: None,
         curl_wakes_all_pending_transfers: false,

@@ -217,6 +217,8 @@ pub const CURLMOPT_SOCKETDATA: c_int = 10002;
 pub const CURLMOPT_TIMERFUNCTION: c_int = 20004;
 pub const CURLMOPT_TIMERDATA: c_int = 10005;
 pub const CURLMOPT_MAX_HOST_CONNECTIONS: c_int = 7;
+pub const CURLMOPT_NETWORK_CHANGED: c_int = 17;
+pub const CURLMNWC_CLEAR_CONNS: c_long = 1 << 1;
 
 pub const CURL_POLL_IN: c_int = 1;
 pub const CURL_POLL_OUT: c_int = 2;
@@ -258,6 +260,7 @@ unsafe extern "C" {
     pub fn curl_multi_setopt(multi: *mut CURLM, option: c_int, ...) -> c_int;
     pub fn curl_multi_add_handle(multi: *mut CURLM, easy: *mut CURL) -> c_int;
     pub fn curl_multi_remove_handle(multi: *mut CURLM, easy: *mut CURL) -> c_int;
+    pub fn curl_multi_perform(multi: *mut CURLM, running_handles: *mut c_int) -> c_int;
     pub fn curl_multi_socket_action(
         multi: *mut CURLM,
         socket: curl_socket_t,

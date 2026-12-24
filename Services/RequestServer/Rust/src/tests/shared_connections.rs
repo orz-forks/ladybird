@@ -27,15 +27,17 @@ use crate::ipc_types::{
 const SITE: &str = "http://127.0.0.1";
 const OTHER: &str = "https://other.example";
 
-struct KeepAliveServer {
-    port: u16,
-    accepted: Rc<Cell<usize>>,
+/// Answers every request with "hi" and keeps the connections open. The second half of an answer for "/hold" waits until
+/// the test lets it go.
+pub(super) struct KeepAliveServer {
+    pub(super) port: u16,
+    pub(super) accepted: Rc<Cell<usize>>,
     held: mpsc::UnboundedReceiver<oneshot::Sender<()>>,
     accept_task: tokio::task::JoinHandle<()>,
 }
 
 impl KeepAliveServer {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let accepted = Rc::new(Cell::new(0));
@@ -83,11 +85,12 @@ impl KeepAliveServer {
         }
     }
 
-    fn url(&self) -> String {
+    pub(super) fn url(&self) -> String {
         format!("{SITE}:{}/", self.port)
     }
 
-    async fn next_response(&mut self) -> oneshot::Sender<()> {
+    /// Waits until the first half of the next answer for "/hold" is out.
+    pub(super) async fn next_response(&mut self) -> oneshot::Sender<()> {
         self.held.recv().await.unwrap()
     }
 }

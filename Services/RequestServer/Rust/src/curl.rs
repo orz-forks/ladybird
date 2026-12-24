@@ -15,6 +15,7 @@ use std::ffi::CString;
 use std::path::Path;
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
+use std::sync::Once;
 use std::time::Duration;
 
 use tokio::io::Interest;
@@ -26,11 +27,14 @@ use crate::curl_sys::*;
 use crate::socket::{self, Socket, WatchedSocket};
 use crate::wire_log::EventLoopWatch;
 
-/// How the connections of a multi handle are made, besides what its easy handles say.
+/// How the connections of a multi handle are made and kept, besides what its easy handles say.
 #[derive(Clone, Default)]
 pub struct ConnectionPolicy {
     /// The UNIX socket of the proxy that every connection goes to, whatever address libcurl believes it connects to.
     pub proxy_socket: Option<Rc<Path>>,
+    /// Closes the connections that nothing uses once no transfer has started or ended for this long. By itself, libcurl
+    /// only does that when another transfer comes along.
+    pub idle_timeout: Option<Duration>,
 }
 
 /// What libcurl's callbacks work with, and what libcurl told them. The multi handle acts on the latter once libcurl has
@@ -71,6 +75,13 @@ pub struct Multi {
     /// Called with the socket of a tunnel that the proxy closed, and with the transfer that uses it if that is still
     /// connecting, to end what libcurl would not. Returns whether there was any of that.
     on_tunnel_closed: RefCell<Option<OnTunnelClosed>>,
+    /// See `ConnectionPolicy`.
+    idle_timeout: Option<Duration>,
+    /// When the connections that nothing uses are to be closed, unless another transfer starts or ends before that.
+    idle_deadline: Cell<Option<Instant>>,
+    /// Wakes the task that closes them when there is a deadline after there was none.
+    idle_deadline_set: Rc<Notify>,
+    idle_task: Option<JoinHandle<()>>,
     this: Weak<Multi>,
 }
 
@@ -442,6 +453,7 @@ impl Multi {
         if handle.is_null() {
             return None;
         }
+        let idle_deadline_set = Rc::<Notify>::default();
         let multi = Rc::new_cyclic(|this| Self {
             handle,
             callback_state: Box::new(CallbackState {
@@ -453,6 +465,13 @@ impl Multi {
             timer: RefCell::default(),
             on_done: RefCell::default(),
             on_tunnel_closed: RefCell::default(),
+            idle_timeout: policy.idle_timeout,
+            idle_deadline: Cell::default(),
+            idle_task: policy.idle_timeout.map(|_| {
+                let task = Self::close_connections_once_idle(this.clone(), idle_deadline_set.clone());
+                tokio::task::spawn_local(task)
+            }),
+            idle_deadline_set,
             this: this.clone(),
         });
 
@@ -583,6 +602,7 @@ impl Multi {
             curl_multi_add_handle(self.handle, easy.as_ptr())
         };
         assert_eq!(result, CURLM_OK, "libcurl adds an easy handle");
+        self.note_transfer_started_or_ended();
         self.update_watches();
     }
 
@@ -598,6 +618,7 @@ impl Multi {
             .transfers_of_watched_sockets
             .borrow_mut()
             .retain(|_, transfer| *transfer != easy.as_ptr());
+        self.note_transfer_started_or_ended();
         self.update_watches();
     }
 
@@ -625,6 +646,65 @@ impl Multi {
             .any(|(connection_host, connection_port)| connection_host == host && *connection_port == port)
     }
 
+    /// Puts off closing the connections that nothing uses.
+    // NB: The callers may be in the middle of anything, so this leaves all of the work to the task.
+    fn note_transfer_started_or_ended(&self) {
+        let Some(idle_timeout) = self.idle_timeout else {
+            return;
+        };
+        let previous_deadline = self.idle_deadline.replace(Some(Instant::now() + idle_timeout));
+        // OPTIMIZATION: The task looks at the deadline again when the previous one is over, so it need not wake up for
+        //               every transfer.
+        if previous_deadline.is_none() {
+            self.idle_deadline_set.notify_one();
+        }
+    }
+
+    async fn close_connections_once_idle(multi: Weak<Multi>, deadline_set: Rc<Notify>) {
+        loop {
+            // NB: As the timer task, this must not keep the multi handle alive while it waits.
+            let Some(deadline) = multi.upgrade().map(|multi| multi.idle_deadline.get()) else {
+                return;
+            };
+            match deadline {
+                None => deadline_set.notified().await,
+                Some(deadline) if deadline > Instant::now() => tokio::time::sleep_until(deadline).await,
+                Some(_) => {
+                    let Some(multi) = multi.upgrade() else {
+                        return;
+                    };
+                    // NB: Closing the connections may end transfers, which sets the next deadline.
+                    multi.idle_deadline.set(None);
+                    multi.close_idle_connections();
+                }
+            }
+        }
+    }
+
+    /// Closes the connections that no transfer uses. The others take no more transfers, but stay open after their last
+    /// one until this is called again.
+    // NB: This may finish transfers, so the caller must not have borrowed anything that handling those needs, such as a
+    //     request.
+    pub fn close_idle_connections(&self) {
+        // SAFETY: The handle is alive, and the option takes a long.
+        let result = unsafe { curl_multi_setopt(self.handle, CURLMOPT_NETWORK_CHANGED, CURLMNWC_CLEAR_CONNS) };
+        if result != CURLM_OK {
+            static WARN: Once = Once::new();
+            WARN.call_once(|| ak::warnln!("RequestServer: This libcurl cannot be told to close idle connections"));
+            return;
+        }
+
+        // NB: Without this, libcurl would wait forever for the goodbye of a TLS server that no longer answers. With it,
+        //     libcurl gives up on that after two seconds.
+        let mut running_handles = 0;
+        let running_handles = &raw mut running_handles;
+        // SAFETY: The multi handle is alive, and `running_handles` is a place to write to.
+        let call = || unsafe { curl_multi_perform(self.handle, running_handles) };
+        let result = self.time_curl_call("multi_perform(close idle)", call);
+        assert_eq!(result, CURLM_OK, "libcurl closes idle connections");
+        self.after_libcurl_ran();
+    }
+
     /// Acts on what libcurl told its callbacks during a call that did not go through the multi handle, such as
     /// unpausing a transfer.
     pub fn after_libcurl_ran(&self) {
@@ -638,15 +718,19 @@ impl Multi {
         }
     }
 
+    fn time_curl_call(&self, label: &str, call: impl FnOnce() -> c_int) -> c_int {
+        match &self.callback_state.event_loop_watch {
+            Some(event_loop_watch) => event_loop_watch.time_curl_call(label, call),
+            None => call(),
+        }
+    }
+
     fn socket_action(&self, label: &str, socket: curl_socket_t, event_bitmask: c_int) {
         let mut running_handles = 0;
         let running_handles = &raw mut running_handles;
         // SAFETY: The multi handle is alive, and `running_handles` is a place to write to.
         let call = || unsafe { curl_multi_socket_action(self.handle, socket, event_bitmask, running_handles) };
-        let result = match &self.callback_state.event_loop_watch {
-            Some(event_loop_watch) => event_loop_watch.time_curl_call(label, call),
-            None => call(),
-        };
+        let result = self.time_curl_call(label, call);
         assert_eq!(result, CURLM_OK, "libcurl acts on a socket");
         self.after_libcurl_ran();
     }
@@ -780,6 +864,8 @@ impl Multi {
         if done.is_empty() {
             return;
         }
+        // NB: The easy handles can stay in the multi handle for long, but their connections are free from now on.
+        self.note_transfer_started_or_ended();
         let Some(on_done) = self.on_done.borrow().clone() else {
             return;
         };
@@ -791,6 +877,9 @@ impl Drop for Multi {
     fn drop(&mut self) {
         if let Some(timer) = self.timer.borrow_mut().take() {
             timer.abort();
+        }
+        if let Some(idle_task) = &self.idle_task {
+            idle_task.abort();
         }
         for (_, watch) in self.watches.borrow_mut().drain() {
             watch.abort();
