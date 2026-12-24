@@ -7,7 +7,9 @@
 #include "Http3Server.h"
 #include <AK/Array.h>
 #include <AK/Atomic.h>
+#include <AK/ByteBuffer.h>
 #include <AK/IPv4Address.h>
+#include <AK/MutexProtected.h>
 #include <AK/RefPtr.h>
 #include <AK/Vector.h>
 #include <LibCore/Handle.h>
@@ -59,6 +61,21 @@ static SSL_CTX* create_context(StringView certificate, StringView key)
     return context;
 }
 
+u16 port_of(int socket)
+{
+    sockaddr_in address {};
+    socklen_t address_length = sizeof(address);
+    VERIFY(::getsockname(socket, reinterpret_cast<sockaddr*>(&address), &address_length) == 0);
+    return ntohs(address.sin_port);
+}
+
+void refuse_datagrams(int socket)
+{
+    // A connected socket only takes the datagrams of its peer, which is itself here.
+    auto address = Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, port_of(socket) }.to_sockaddr_in();
+    VERIFY(::connect(socket, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) == 0);
+}
+
 class Http3Server::Impl {
     AK_ALLOC_WITH_KMALLOC;
     AK_MAKE_NONCOPYABLE(Impl);
@@ -74,9 +91,7 @@ public:
 
         auto address = Core::SocketAddress { IPv4Address { 127, 0, 0, 1 }, 0 }.to_sockaddr_in();
         MUST(Core::System::bind(m_socket.native(), reinterpret_cast<sockaddr const*>(&address), sizeof(address)));
-        socklen_t address_size = sizeof(address);
-        VERIFY(::getsockname(m_socket.native(), reinterpret_cast<sockaddr*>(&address), &address_size) == 0);
-        m_port = ntohs(address.sin_port);
+        m_port = port_of(m_socket.native());
 
         m_listener = SSL_new_listener(m_context, 0);
         VERIFY(m_listener);
@@ -104,8 +119,19 @@ public:
 
     u16 port() const { return m_port; }
     size_t accepted_connections() const { return m_accepted_connections.load(); }
+    size_t received_requests() const { return m_received_requests.load(); }
+
+    void set_answer(Http3Answer kind, ByteString body)
+    {
+        m_answer.with_locked([&](auto& answer) { answer = { kind, move(body) }; });
+    }
 
 private:
+    struct Answer {
+        Http3Answer kind { Http3Answer::Whole };
+        ByteString body { "h3"sv };
+    };
+
     struct Connection {
         AK_ALLOC_WITH_KMALLOC;
         AK_MAKE_NONCOPYABLE(Connection);
@@ -121,6 +147,8 @@ private:
         {
             for (auto* stream : incoming_streams)
                 SSL_free(stream);
+            for (auto* stream : unfinished_streams)
+                SSL_free(stream);
             SSL_free(control_stream);
             SSL_free(ssl);
         }
@@ -128,6 +156,8 @@ private:
         SSL* ssl { nullptr };
         SSL* control_stream { nullptr };
         Vector<SSL*> incoming_streams;
+        // The streams of requests that the client waits for more on. Freeing one would tell the client that it is over.
+        Vector<SSL*> unfinished_streams;
     };
 
     void run()
@@ -161,8 +191,8 @@ private:
 
         while (auto* stream = SSL_accept_stream(connection.ssl, SSL_ACCEPT_STREAM_NO_BLOCK))
             connection.incoming_streams.append(stream);
-        connection.incoming_streams.remove_all_matching([](auto* stream) {
-            return read(stream) == StreamIsDone::Yes;
+        connection.incoming_streams.remove_all_matching([&](auto* stream) {
+            return read(connection, stream) == StreamIsDone::Yes;
         });
     }
 
@@ -174,7 +204,7 @@ private:
     // Drops what the client sends, and answers once it has sent all of a request. The client's control stream and those
     // of its QPACK never end, and must not be freed before the connection is, as that would tell the client to stop
     // sending on them.
-    static StreamIsDone read(SSL* stream)
+    StreamIsDone read(Connection& connection, SSL* stream)
     {
         Array<u8, 4096> buffer;
         size_t received = 0;
@@ -185,7 +215,8 @@ private:
         if (error == SSL_ERROR_WANT_READ)
             return StreamIsDone::No;
         if (error == SSL_ERROR_ZERO_RETURN && SSL_get_stream_type(stream) == SSL_STREAM_TYPE_BIDI) {
-            answer(stream);
+            m_received_requests.fetch_add(1);
+            answer(connection, stream);
             return StreamIsDone::Yes;
         }
         SSL_free(stream);
@@ -193,12 +224,36 @@ private:
     }
 
     // Takes the stream.
-    static void answer(SSL* stream)
+    void answer(Connection& connection, SSL* stream)
     {
+        auto answer = m_answer.with_locked([](auto const& answer) { return answer; });
+
+        if (answer.kind == Http3Answer::None || answer.kind == Http3Answer::HangUp) {
+            connection.unfinished_streams.append(stream);
+            if (answer.kind == Http3Answer::HangUp) {
+                (void)SSL_shutdown_ex(connection.ssl, SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH | SSL_SHUTDOWN_FLAG_NO_BLOCK, nullptr, 0);
+                refuse_datagrams(m_socket.native());
+            }
+            return;
+        }
+
         // https://www.rfc-editor.org/rfc/rfc9114#section-7.2
-        // A HEADERS frame with only ":status: 200", which is in QPACK's static table, then a DATA frame.
-        static constexpr Array<u8, 9> response { 0x01, 0x03, 0x00, 0x00, 0xd9, 0x00, 0x02, 'h', '3' };
-        (void)write(stream, response.span());
+        // A HEADERS frame with only ":status: 200", which is in QPACK's static table, then the type of a DATA frame. Its
+        // length comes next, as an integer of four bytes, which the first two bits say.
+        static constexpr Array<u8, 6> response_start { 0x01, 0x03, 0x00, 0x00, 0xd9, 0x00 };
+        auto length = answer.body.length() + (answer.kind == Http3Answer::Part ? 1 : 0);
+        VERIFY(length < 0x4000'0000);
+        ByteBuffer response;
+        response.append(response_start.span());
+        for (auto shift : { 24, 16, 8, 0 })
+            response.append(static_cast<u8>((length | 0x8000'0000) >> shift));
+        response.append(answer.body.bytes());
+        VERIFY(write(stream, response));
+
+        if (answer.kind == Http3Answer::Part) {
+            connection.unfinished_streams.append(stream);
+            return;
+        }
         (void)SSL_stream_conclude(stream, 0);
         SSL_free(stream);
     }
@@ -218,7 +273,9 @@ private:
     // Only the thread uses them while it runs.
     Vector<NonnullOwnPtr<Connection>> m_connections;
 
+    MutexProtected<Answer> m_answer;
     Atomic<size_t> m_accepted_connections { 0 };
+    Atomic<size_t> m_received_requests { 0 };
     Atomic<bool> m_shutting_down { false };
     RefPtr<Threading::Thread> m_thread;
 };
@@ -238,6 +295,16 @@ u16 Http3Server::port() const
 size_t Http3Server::accepted_connections() const
 {
     return m_impl->accepted_connections();
+}
+
+size_t Http3Server::received_requests() const
+{
+    return m_impl->received_requests();
+}
+
+void Http3Server::set_answer(Http3Answer answer, ByteString body)
+{
+    m_impl->set_answer(answer, move(body));
 }
 
 }

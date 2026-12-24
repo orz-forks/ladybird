@@ -25,10 +25,13 @@ class SocketServer;
 enum class ServesHttp3 {
     No,
     Yes,
+    // It says that it does, on a port that refuses everything.
+    OnClosedPort,
 };
 
 // https://device.test on this machine: HTTP/1.1 over TLS on 127.0.0.1. It answers every request with the body "h1".
-// When it serves HTTP/3 as well, those answers say so, and what comes over HTTP/3 is answered with the body "h3".
+// When it serves HTTP/3 as well, those answers say so, and what comes over HTTP/3 is answered with the body "h3" unless
+// the test says otherwise.
 class TestOrigin {
     AK_MAKE_NONCOPYABLE(TestOrigin);
     AK_MAKE_NONMOVABLE(TestOrigin);
@@ -41,13 +44,21 @@ public:
     static StringView ca_certificate();
 
     u16 tcp_port() const { return m_tcp_port; }
-    // Zero unless it serves HTTP/3.
-    u16 udp_port() const { return m_http3_server ? m_http3_server->port() : 0; }
+    // Where it says that it serves HTTP/3, or zero.
+    u16 udp_port() const { return m_udp_port; }
     size_t http3_connections() const { return m_http3_server ? m_http3_server->accepted_connections() : 0; }
+    // Only there if it serves HTTP/3.
+    Http3Server& http3_server() { return *m_http3_server; }
+
+    // The method of every request that came over TCP, in the order they came.
+    Vector<ByteString> tcp_requests();
 
 private:
     SSL_CTX* m_tls_context { nullptr };
+    MutexProtected<Vector<ByteString>> m_tcp_requests;
     OwnPtr<Http3Server> m_http3_server;
+    int m_closed_port_socket { -1 };
+    u16 m_udp_port { 0 };
     u16 m_tcp_port { 0 };
     OwnPtr<SocketServer> m_tcp_server;
 };
@@ -65,6 +76,14 @@ public:
         ByteString authorization;
     };
 
+    // What a client finds in its socket after all that came through a UDP tunnel, once the proxy has closed it.
+    enum class TunnelEnd {
+        // An error, as if the connection broke off.
+        Reset,
+        // Nothing more. A tunnel that is closed while something is on its way to the proxy ends with a reset even so.
+        Clean,
+    };
+
     TestProxy(StringView directory, u16 origin_tcp_port, u16 origin_udp_port = 0);
     ~TestProxy();
 
@@ -73,12 +92,24 @@ public:
     // Every request that a connection to the proxy began with, in the order they came.
     Vector<Seen> seen();
 
+    size_t open_udp_tunnels() const { return m_open_udp_tunnels.load(); }
+
+    // Closes the UDP tunnels that are open, which may take a moment.
+    void close_udp_tunnels();
+
     // Whether requests for a UDP tunnel are answered with 503.
     Atomic<bool> refuses_udp { false };
 
+    Atomic<TunnelEnd> udp_tunnel_end { TunnelEnd::Reset };
+
 private:
+    class Connection;
+
     ByteString m_path;
     MutexProtected<Vector<Seen>> m_seen;
+    Atomic<size_t> m_open_udp_tunnels { 0 };
+    // A tunnel is closed once this is no longer what it was when the tunnel opened.
+    Atomic<u32> m_udp_tunnel_generation { 0 };
     OwnPtr<SocketServer> m_server;
 };
 

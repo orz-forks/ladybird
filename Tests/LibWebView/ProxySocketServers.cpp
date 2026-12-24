@@ -21,7 +21,9 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -88,24 +90,31 @@ public:
     // thread, as the connections do. None of these sockets may block.
     SocketServer(StringView thread_name, int listener, Function<NonnullOwnPtr<Connection>(int socket)> make_connection)
         : m_listener(listener)
-        , m_stop_event(eventfd(0, EFD_CLOEXEC))
+        , m_wake_event(eventfd(0, EFD_CLOEXEC))
         , m_make_connection(move(make_connection))
         , m_thread(Threading::Thread::construct(thread_name, [this] -> intptr_t {
             run();
             return 0;
         }))
     {
-        VERIFY(m_stop_event >= 0);
+        VERIFY(m_wake_event >= 0);
         m_thread->start();
     }
 
     ~SocketServer()
     {
-        u64 const stop = 1;
-        VERIFY(write(m_stop_event, &stop, sizeof(stop)) == sizeof(stop));
+        m_is_stopping.store(true);
+        wake();
         (void)m_thread->join();
-        close(m_stop_event);
+        close(m_wake_event);
         close(m_listener);
+    }
+
+    // Has every connection proceed, whether or not anything that it waits for has happened.
+    void wake()
+    {
+        u64 const event = 1;
+        VERIFY(write(m_wake_event, &event, sizeof(event)) == sizeof(event));
     }
 
 private:
@@ -120,7 +129,7 @@ private:
         Vector<NonnullOwnPtr<Connection>> connections;
         for (;;) {
             Vector<pollfd> descriptors;
-            descriptors.append(pollfd { .fd = m_stop_event, .events = POLLIN, .revents = 0 });
+            descriptors.append(pollfd { .fd = m_wake_event, .events = POLLIN, .revents = 0 });
             descriptors.append(pollfd { .fd = m_listener, .events = POLLIN, .revents = 0 });
             for (auto const& connection : connections)
                 connection->append_descriptors(descriptors);
@@ -129,7 +138,10 @@ private:
                 VERIFY(errno == EINTR);
                 continue;
             }
+            u64 wake_count = 0;
             if (descriptors[0].revents != 0)
+                VERIFY(read(m_wake_event, &wake_count, sizeof(wake_count)) == sizeof(wake_count));
+            if (m_is_stopping.load())
                 return;
 
             // There are only ever a few, and one with nothing to do says so at once.
@@ -141,7 +153,8 @@ private:
     }
 
     int m_listener { -1 };
-    int m_stop_event { -1 };
+    int m_wake_event { -1 };
+    Atomic<bool> m_is_stopping { false };
     Function<NonnullOwnPtr<Connection>(int socket)> m_make_connection;
     NonnullRefPtr<Threading::Thread> m_thread;
 };
@@ -217,10 +230,11 @@ namespace {
 class TLSConnection final : public SocketServer::Connection {
 public:
     // The extra headers go into every response. Each of them ends its line.
-    TLSConnection(SSL_CTX* context, int socket, ByteString extra_headers)
+    TLSConnection(SSL_CTX* context, int socket, ByteString extra_headers, MutexProtected<Vector<ByteString>>& requests)
         : m_socket(socket)
         , m_ssl(SSL_new(context))
         , m_extra_headers(move(extra_headers))
+        , m_requests(requests)
     {
         VERIFY(m_ssl);
         VERIFY(SSL_set_fd(m_ssl, m_socket) == 1);
@@ -303,6 +317,8 @@ private:
         auto request_length = *head_length + 4 + body_length;
         if (m_received.size() < request_length)
             return false;
+        ByteString method = received.substring_view(0, received.find(' ').value());
+        m_requests.with_locked([&](auto& requests) { requests.append(move(method)); });
         m_received = MUST(m_received.slice(request_length, m_received.size() - request_length));
 
         static constexpr auto body = "h1"sv;
@@ -315,6 +331,7 @@ private:
     int m_socket { -1 };
     SSL* m_ssl { nullptr };
     ByteString m_extra_headers;
+    MutexProtected<Vector<ByteString>>& m_requests;
     short m_awaited_event { POLLIN };
     ByteBuffer m_received;
     ByteString m_response;
@@ -345,30 +362,50 @@ static SSL_CTX* create_origin_tls_context()
     return context;
 }
 
+static int make_closed_port_socket()
+{
+    auto closed_port_socket = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    VERIFY(closed_port_socket >= 0);
+    auto address = loopback_address(0);
+    VERIFY(bind(closed_port_socket, reinterpret_cast<sockaddr const*>(&address), sizeof(address)) == 0);
+    refuse_datagrams(closed_port_socket);
+    return closed_port_socket;
+}
+
 TestOrigin::TestOrigin(ServesHttp3 serves_http3)
     : m_tls_context(create_origin_tls_context())
 {
-    ByteString extra_headers;
     if (serves_http3 == ServesHttp3::Yes) {
         m_http3_server = make<Http3Server>(origin_certificate_pem, origin_key_pem);
-        extra_headers = ByteString::formatted("Alt-Svc: h3=\":{}\"\r\n", udp_port());
+        m_udp_port = m_http3_server->port();
+    } else if (serves_http3 == ServesHttp3::OnClosedPort) {
+        m_closed_port_socket = make_closed_port_socket();
+        m_udp_port = port_of(m_closed_port_socket);
     }
+    ByteString extra_headers;
+    if (m_udp_port != 0)
+        extra_headers = ByteString::formatted("Alt-Svc: h3=\":{}\"\r\n", m_udp_port);
 
     auto address = loopback_address(0);
     auto listener = listen_on(reinterpret_cast<sockaddr const*>(&address), sizeof(address));
-    socklen_t address_length = sizeof(address);
-    VERIFY(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &address_length) == 0);
-    m_tcp_port = ntohs(address.sin_port);
+    m_tcp_port = port_of(listener);
 
-    m_tcp_server = make<SocketServer>("TestOrigin"sv, listener, [context = m_tls_context, extra_headers = move(extra_headers)](int socket) -> NonnullOwnPtr<SocketServer::Connection> {
-        return make<TLSConnection>(context, socket, extra_headers);
+    m_tcp_server = make<SocketServer>("TestOrigin"sv, listener, [this, extra_headers = move(extra_headers)](int socket) -> NonnullOwnPtr<SocketServer::Connection> {
+        return make<TLSConnection>(m_tls_context, socket, extra_headers, m_tcp_requests);
     });
 }
 
 TestOrigin::~TestOrigin()
 {
     m_tcp_server = nullptr;
+    if (m_closed_port_socket >= 0)
+        close(m_closed_port_socket);
     SSL_CTX_free(m_tls_context);
+}
+
+Vector<ByteString> TestOrigin::tcp_requests()
+{
+    return m_tcp_requests.with_locked([](auto const& requests) { return requests; });
 }
 
 StringView TestOrigin::ca_certificate()
@@ -376,29 +413,35 @@ StringView TestOrigin::ca_certificate()
     return ca_certificate_pem;
 }
 
-namespace {
-
-class ProxyConnection final : public SocketServer::Connection {
+class TestProxy::Connection final : public SocketServer::Connection {
 public:
-    ProxyConnection(int client, u16 origin_tcp_port, u16 origin_udp_port, MutexProtected<Vector<TestProxy::Seen>>& seen, Atomic<bool> const& refuses_udp)
-        : m_client { .fd = client }
+    Connection(TestProxy& proxy, int client, u16 origin_tcp_port, u16 origin_udp_port)
+        : m_proxy(proxy)
+        , m_client { .fd = client }
         , m_origin_tcp_port(origin_tcp_port)
         , m_origin_udp_port(origin_udp_port)
-        , m_seen(seen)
-        , m_refuses_udp(refuses_udp)
     {
     }
 
-    virtual ~ProxyConnection() override
+    virtual ~Connection() override
     {
         close(m_client.fd);
         if (m_origin.fd >= 0)
             close(m_origin.fd);
+        if (m_carries_udp) {
+            close(m_client_events);
+            m_proxy.m_open_udp_tunnels.fetch_sub(1);
+        }
     }
 
     virtual void append_descriptors(Vector<pollfd>& descriptors) const override
     {
-        append_descriptor(descriptors, m_client, m_origin);
+        if (m_carries_udp) {
+            descriptors.append(pollfd { .fd = m_client_events, .events = POLLIN, .revents = 0 });
+            descriptors.append(pollfd { .fd = m_client.unsent.is_empty() ? -1 : m_client.fd, .events = POLLOUT, .revents = 0 });
+        } else {
+            append_descriptor(descriptors, m_client, m_origin);
+        }
         append_descriptor(descriptors, m_origin, m_client);
     }
 
@@ -409,8 +452,12 @@ public:
         if (m_origin.fd < 0)
             return true;
 
-        if (m_carries_udp)
-            return carry_datagrams();
+        if (m_carries_udp) {
+            auto stays_open = carry_datagrams() && m_udp_tunnel_generation == m_proxy.m_udp_tunnel_generation.load();
+            if (!stays_open && m_proxy.udp_tunnel_end.load() == TunnelEnd::Clean)
+                drop_everything_unread();
+            return stays_open;
+        }
 
         if (!copy(m_client, m_origin) || !copy(m_origin, m_client))
             return false;
@@ -473,16 +520,8 @@ private:
     // Unwraps what the client sends, and wraps what the origin does. Returns whether the tunnel stays open.
     bool carry_datagrams()
     {
-        for (;;) {
-            forward_datagrams_of_client();
-            Array<u8, 16 * KiB> buffer;
-            auto received = recv(m_client.fd, buffer.data(), buffer.size(), 0);
-            if (received < 0 && errno == EAGAIN)
-                break;
-            if (received <= 0)
-                return false;
-            m_capsules.append(buffer.span().trim(received));
-        }
+        if (!receive_capsules() || !forward_datagrams_of_client())
+            return false;
 
         for (;;) {
             if (!send_to(m_client))
@@ -503,7 +542,39 @@ private:
         }
     }
 
-    void forward_datagrams_of_client()
+    // Takes in all that the client sent by now. Returns whether the client is still there.
+    //
+    // A program cannot ask for a reset of a UNIX socket. But Linux gives one to the other end of a socket that is
+    // closed with something unread in it. So the last byte is only looked at, and stays there.
+    bool receive_capsules()
+    {
+        epoll_event event {};
+        if (epoll_wait(m_client_events, &event, 1, 0) == 1 && (event.events & EPOLLHUP) != 0)
+            return false;
+
+        int unread = 0;
+        VERIFY(ioctl(m_client.fd, FIONREAD, &unread) == 0);
+        int const known = m_has_seen_last_byte ? 1 : 0;
+        if (unread == known)
+            return true;
+
+        auto bytes = MUST(ByteBuffer::create_uninitialized(unread));
+        if (unread > 1)
+            VERIFY(recv(m_client.fd, bytes.data(), unread - 1, 0) == unread - 1);
+        VERIFY(recv(m_client.fd, bytes.data() + unread - 1, 1, MSG_PEEK) == 1);
+        m_has_seen_last_byte = true;
+        m_capsules.append(bytes.bytes().slice(known));
+        return true;
+    }
+
+    void drop_everything_unread()
+    {
+        Array<u8, 4 * KiB> buffer;
+        while (recv(m_client.fd, buffer.data(), buffer.size(), 0) > 0) { }
+    }
+
+    // Returns whether the origin still takes what it is sent.
+    bool forward_datagrams_of_client()
     {
         ReadonlyBytes unparsed = m_capsules.bytes();
         for (;;) {
@@ -520,9 +591,11 @@ private:
             if (*type != 0 || !context_id.has_value() || *context_id != 0)
                 continue;
             // NB: One that the socket does not take is lost, as on any network. QUIC sends again what was in it.
-            (void)send(m_origin.fd, payload.data(), payload.size(), MSG_NOSIGNAL);
+            if (send(m_origin.fd, payload.data(), payload.size(), MSG_NOSIGNAL) < 0 && errno == ECONNREFUSED)
+                return false;
         }
         m_capsules = MUST(ByteBuffer::copy(unparsed));
+        return true;
     }
 
     // Opens the tunnel once the whole request has arrived. Returns whether the connection stays open.
@@ -557,13 +630,20 @@ private:
         }
         seen.is_udp = is_connect_udp;
         seen.target = (is_connect || is_connect_udp) ? request_line[1] : head;
-        m_seen.with_locked([&](auto& all_seen) { all_seen.append(move(seen)); });
+        m_proxy.m_seen.with_locked([&](auto& all_seen) { all_seen.append(move(seen)); });
 
         if (is_connect_udp) {
-            if (m_refuses_udp.load())
+            if (m_proxy.refuses_udp.load())
                 return refuse("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n"sv);
             connect_to_origin(SOCK_DGRAM, m_origin_udp_port);
+            // NB: The byte that stays in the socket would have poll() return at once, for ever.
+            m_client_events = epoll_create1(EPOLL_CLOEXEC);
+            VERIFY(m_client_events >= 0);
+            epoll_event event { .events = EPOLLIN | EPOLLET, .data = {} };
+            VERIFY(epoll_ctl(m_client_events, EPOLL_CTL_ADD, m_client.fd, &event) == 0);
             m_carries_udp = true;
+            m_udp_tunnel_generation = m_proxy.m_udp_tunnel_generation.load();
+            m_proxy.m_open_udp_tunnels.fetch_add(1);
             m_client.unsent.append("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: connect-udp\r\nCapsule-Protocol: ?1\r\n\r\n"sv.bytes());
             m_capsules.append(first_data.bytes());
             return true;
@@ -594,19 +674,21 @@ private:
         VERIFY(fcntl(m_origin.fd, F_SETFL, O_NONBLOCK) == 0);
     }
 
+    TestProxy& m_proxy;
     End m_client;
     End m_origin;
     ByteBuffer m_request;
     bool m_carries_udp { false };
+    u32 m_udp_tunnel_generation { 0 };
+    // Tells of each arrival on a UDP tunnel once.
+    int m_client_events { -1 };
+    // Whether the first byte in the client's socket is one that was dealt with already.
+    bool m_has_seen_last_byte { false };
     // What the client sent over a UDP tunnel that is not a whole capsule yet.
     ByteBuffer m_capsules;
     u16 m_origin_tcp_port { 0 };
     u16 m_origin_udp_port { 0 };
-    MutexProtected<Vector<TestProxy::Seen>>& m_seen;
-    Atomic<bool> const& m_refuses_udp;
 };
-
-}
 
 TestProxy::TestProxy(StringView directory, u16 origin_tcp_port, u16 origin_udp_port)
     : m_path(ByteString::formatted("{}/proxy.sock", directory))
@@ -618,11 +700,17 @@ TestProxy::TestProxy(StringView directory, u16 origin_tcp_port, u16 origin_udp_p
 
     auto listener = listen_on(reinterpret_cast<sockaddr const*>(&address), sizeof(address));
     m_server = make<SocketServer>("TestProxy"sv, listener, [this, origin_tcp_port, origin_udp_port](int socket) -> NonnullOwnPtr<SocketServer::Connection> {
-        return make<ProxyConnection>(socket, origin_tcp_port, origin_udp_port, m_seen, refuses_udp);
+        return make<Connection>(*this, socket, origin_tcp_port, origin_udp_port);
     });
 }
 
 TestProxy::~TestProxy() = default;
+
+void TestProxy::close_udp_tunnels()
+{
+    m_udp_tunnel_generation.fetch_add(1);
+    m_server->wake();
+}
 
 Vector<TestProxy::Seen> TestProxy::seen()
 {
