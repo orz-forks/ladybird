@@ -19,6 +19,7 @@ use super::alternative_services::serve_requests;
 use super::certificate_exceptions::{
     CA_CERTIFICATE, DEVICE_NAME_CERTIFICATE, DEVICE_NAME_KEY, options_trusting, start_server,
 };
+use super::cookie_responses::{answer_cookie_request, take_cookie_request};
 use super::fake_proxy::{FakeProxy, authorization, set_credentials};
 use super::harness::{
     TIMEOUT, TemporaryDirectory, TestClient, TestHttpServer, TestService, default_options, header, run_test,
@@ -1099,6 +1100,59 @@ fn http2_comes_back_past_a_connection_that_was_in_use() {
         );
         proxy.route("device.test:443", server.port());
         assert_eq!(http_version_of(&mut client, 2, "https://device.test/").await, "http/2");
+    });
+}
+
+/// Has the service find everything that was sent to it so far at once, before it does anything else.
+// NB: The service runs on the thread of the test, but others take in what arrives for it.
+fn let_messages_pile_up() {
+    std::thread::sleep(Duration::from_millis(20));
+}
+
+// libcurl does not name the sockets to watch in all of its calls. A request that starts to connect in one where it does not
+// would wait until it times out.
+#[test]
+fn a_request_that_starts_as_http2_is_switched_is_answered() {
+    run_test(default_options(), async |mut service| {
+        let server = KeepAliveServer::start().await;
+        let mut client = connect_client(&mut service).await;
+        for (request_id, enabled) in [(1, false), (2, true)] {
+            client.post(request_server::messages::StartRequest {
+                include_credentials: HTTP_Cookie_IncludeCredentials::Yes,
+                ..request(request_id, &server.url())
+            });
+            let (_, reply_to) = take_cookie_request(&mut service).await;
+            answer_cookie_request(reply_to);
+            service.post(request_server_control::messages::SetHttp2Enabled { enabled });
+            let_messages_pile_up();
+            assert_eq!(client.wait_for_request_finished(request_id).await.network_error, None);
+        }
+    });
+}
+
+// As above, for a request that starts to connect because another one is over.
+#[test]
+fn a_request_that_waits_as_http2_is_switched_is_answered() {
+    run_test(default_options(), async |mut service| {
+        let mut server = KeepAliveServer::start().await;
+        let mut client = connect_client(&mut service).await;
+        let mut held = Vec::new();
+        for request_id in 1..=6 {
+            client.post(request(request_id, &format!("{}hold", server.url())));
+            held.push(server.next_response().await);
+        }
+        client.post(request(7, &server.url()));
+        client.wait_until_messages_are_handled().await;
+        assert_eq!(server.accepted.get(), 6);
+
+        for release in held {
+            release.send(()).expect("the server still holds the response");
+        }
+        service.post(request_server_control::messages::SetHttp2Enabled { enabled: false });
+        let_messages_pile_up();
+        for request_id in 1..=7 {
+            assert_eq!(client.wait_for_request_to_finish(request_id).await.network_error, None);
+        }
     });
 }
 

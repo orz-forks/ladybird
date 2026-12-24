@@ -215,7 +215,7 @@ Labels currently emitted: `curl-timer-fired`, `curl-socket-ready`,
 `check-active-requests`, `ipc-start-request`, `ipc-start-revalidation`,
 `ipc-retrieved-cookie`, plus the curl wrappers
 `multi_socket_action(timeout)`, `multi_socket_action(socket)` and
-`multi_perform(close idle)`.
+`multi_socket_action(close idle)`.
 
 ### `wire-burst:` — request flood from a client
 

@@ -260,7 +260,6 @@ unsafe extern "C" {
     pub fn curl_multi_setopt(multi: *mut CURLM, option: c_int, ...) -> c_int;
     pub fn curl_multi_add_handle(multi: *mut CURLM, easy: *mut CURL) -> c_int;
     pub fn curl_multi_remove_handle(multi: *mut CURLM, easy: *mut CURL) -> c_int;
-    pub fn curl_multi_perform(multi: *mut CURLM, running_handles: *mut c_int) -> c_int;
     pub fn curl_multi_socket_action(
         multi: *mut CURLM,
         socket: curl_socket_t,

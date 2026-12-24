@@ -695,14 +695,9 @@ impl Multi {
         }
 
         // NB: Without this, libcurl would wait forever for the goodbye of a TLS server that no longer answers. With it,
-        //     libcurl gives up on that after two seconds.
-        let mut running_handles = 0;
-        let running_handles = &raw mut running_handles;
-        // SAFETY: The multi handle is alive, and `running_handles` is a place to write to.
-        let call = || unsafe { curl_multi_perform(self.handle, running_handles) };
-        let result = self.time_curl_call("multi_perform(close idle)", call);
-        assert_eq!(result, CURLM_OK, "libcurl closes idle connections");
-        self.after_libcurl_ran();
+        //     libcurl gives up on that after two seconds. So it would with curl_multi_perform(), but that names no sockets
+        //     to watch, while it does start transfers that are ready to connect.
+        self.socket_action("multi_socket_action(close idle)", CURL_SOCKET_TIMEOUT, 0);
     }
 
     /// Acts on what libcurl told its callbacks during a call that did not go through the multi handle, such as
