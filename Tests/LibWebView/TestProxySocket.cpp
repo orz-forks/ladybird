@@ -214,6 +214,11 @@ void run_with_http3_connection(Callback test)
     }
 }
 
+void wait_for(AK::Duration duration)
+{
+    (void)Test::spin_until([] { return false; }, duration);
+}
+
 pid_t process_of(WebView::RequestServerInstance& instance)
 {
     IPC::ConnectionBase& connection = instance.control_client();
@@ -230,6 +235,16 @@ ByteString read_file(ByteString const& path)
     auto file = MUST(Core::File::open(path, Core::File::OpenMode::Read));
     auto content = MUST(file->read_until_eof());
     return ByteString { content.bytes() };
+}
+
+// How long the process has kept a processor busy, in steps of ten milliseconds.
+AK::Duration cpu_time_of(pid_t pid)
+{
+    auto stat = read_file(ByteString::formatted("/proc/{}/stat", pid));
+    // The name of the process, which may have spaces, is the second field and ends with the last parenthesis.
+    auto fields = stat.substring_view(stat.view().find_last(')').value() + 2).split_view(' ');
+    auto ticks = fields[11].to_number<i64>().value() + fields[12].to_number<i64>().value();
+    return AK::Duration::from_milliseconds(ticks * 1000 / sysconf(_SC_CLK_TCK));
 }
 
 size_t seccomp_filter_count_of(pid_t pid)
@@ -512,7 +527,7 @@ TEST_CASE(proxy_socket_does_not_repeat_a_post_that_was_sent)
                 EXPECT(poll_until([&] { return http3_server.received_requests() == 2; }));
                 EXPECT_EQ(http3_server.accepted_connections(), uses_new_connection ? 2u : 1u);
 
-                // NB: libcurl would send any of them again by itself over a new tunnel.
+                // As when the user switches HTTP/3 off.
                 browser.proxy.refuses_udp.store(true);
                 browser.proxy.close_udp_tunnels();
                 auto const& response = request.wait_until_finished();
@@ -527,6 +542,32 @@ TEST_CASE(proxy_socket_does_not_repeat_a_post_that_was_sent)
                 EXPECT_EQ(http3_server.received_requests(), 2u);
             });
         }
+    }
+}
+
+// As when the user picks another proxy, which carries UDP as well.
+TEST_CASE(proxy_socket_does_not_repeat_a_post_over_a_new_udp_tunnel)
+{
+    for (auto method : { "GET"sv, "POST"sv }) {
+        run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+            auto& http3_server = browser.origin.http3_server();
+            http3_server.set_answer(Test::Http3Answer::None);
+            PendingRequest request { instance, method, method == "GET"sv ? ""sv : "body"sv, Connection::KeepAlive, url };
+            EXPECT(poll_until([&] { return http3_server.received_requests() == 2; }));
+            // NB: While the RequestServer still has something to send, it finds out that the tunnel is gone.
+            wait_for(AK::Duration::from_milliseconds(200));
+
+            http3_server.set_answer(Test::Http3Answer::Whole);
+            browser.proxy.udp_tunnel_end.store(Test::TestProxy::TunnelEnd::Clean);
+            browser.proxy.close_udp_tunnels();
+            auto const& response = request.wait_until_finished(AK::Duration::from_seconds(2));
+            if (method == "GET"sv)
+                expect_answer_of_origin(response);
+            else
+                EXPECT(response.error.has_value());
+            EXPECT_EQ(browser.origin.tcp_requests().size(), method == "GET"sv ? 2u : 1u);
+            EXPECT_EQ(http3_server.received_requests(), 2u);
+        });
     }
 }
 
@@ -565,6 +606,69 @@ TEST_CASE(without_a_proxy_socket_a_post_that_was_sent_is_not_repeated_either)
                 EXPECT_EQ(browser.origin.tcp_requests(), (Vector<ByteString> { "GET"sv }));
             }
             EXPECT_EQ(http3_server.received_requests(), 2u);
+        });
+    }
+}
+
+// libcurl does not notice when a tunnel that carries HTTP/3 is at its end, and tries over and over.
+TEST_CASE(proxy_socket_ends_requests_of_a_closed_udp_tunnel)
+{
+    for (auto tunnel_end : { Test::TestProxy::TunnelEnd::Reset, Test::TestProxy::TunnelEnd::Clean }) {
+        run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+            browser.proxy.udp_tunnel_end.store(tunnel_end);
+            browser.origin.http3_server().set_answer(Test::Http3Answer::Part, "part"sv);
+            PendingRequest first { instance, "GET", {}, Connection::KeepAlive, url };
+            PendingRequest second { instance, "GET", {}, Connection::KeepAlive, url };
+            EXPECT(Test::spin_until([&] { return first.response.body == "part"sv && second.response.body == "part"sv; }));
+
+            browser.origin.http3_server().set_answer(Test::Http3Answer::Whole);
+            browser.proxy.close_udp_tunnels();
+            EXPECT(first.wait_until_finished(AK::Duration::from_seconds(2)).error.has_value());
+            EXPECT(second.wait_until_finished(AK::Duration::from_seconds(2)).error.has_value());
+
+            // NB: The connection is still in libcurl's pool. libcurl only looks at it again for a request that comes more
+            //     than a second later, and then takes two seconds to close it.
+            wait_for(AK::Duration::from_milliseconds(1200));
+            auto pid = process_of(instance);
+            auto cpu_time_before = cpu_time_of(pid);
+            expect_answer_over_http3(fetch(instance, "GET", {}, Connection::KeepAlive, url));
+            wait_for(AK::Duration::from_seconds(1));
+            auto cpu_time = cpu_time_of(pid) - cpu_time_before;
+            outln("The RequestServer used {} ms", cpu_time.to_milliseconds());
+            EXPECT(cpu_time < AK::Duration::from_milliseconds(200));
+        });
+    }
+}
+
+// The transfer of a finished request stays with libcurl until the client has taken the response, and its connection may
+// be in use by others.
+TEST_CASE(proxy_socket_leaves_a_finished_request_of_a_closed_udp_tunnel_alone)
+{
+    for (auto tunnel_end : { Test::TestProxy::TunnelEnd::Reset, Test::TestProxy::TunnelEnd::Clean }) {
+        run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+            browser.proxy.udp_tunnel_end.store(tunnel_end);
+            auto& http3_server = browser.origin.http3_server();
+            // NB: This is more than the socket to the client holds.
+            auto body = ByteString::repeated('x', 4 * MiB);
+            http3_server.set_answer(Test::Http3Answer::Whole, body);
+            PendingRequest finished { instance, "GET", {}, Connection::KeepAlive, url };
+            finished.request->set_body_delivery_paused(true);
+            EXPECT(poll_until([&] { return http3_server.received_requests() == 2; }));
+
+            http3_server.set_answer(Test::Http3Answer::None);
+            PendingRequest unfinished { instance, "GET", {}, Connection::KeepAlive, url };
+            EXPECT(poll_until([&] { return http3_server.received_requests() == 3; }));
+            // Nothing tells when the RequestServer has all of the response.
+            wait_for(AK::Duration::from_seconds(1));
+
+            browser.proxy.refuses_udp.store(true);
+            browser.proxy.close_udp_tunnels();
+            expect_answer_of_origin(unfinished.wait_until_finished());
+            finished.request->resume_body_delivery();
+            auto const& response = finished.wait_until_finished();
+            EXPECT(!response.error.has_value());
+            EXPECT_EQ(response.body.length(), body.length());
+            EXPECT(response.body == body);
         });
     }
 }

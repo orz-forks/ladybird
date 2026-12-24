@@ -136,6 +136,31 @@ pub fn duplicate(socket: &Socket) -> io::Result<Socket> {
     socket.try_clone()
 }
 
+/// How much has arrived in a stream socket that nobody has read yet.
+// NB: A look at the first byte would do for most callers, but takes an error out of the socket that whoever reads next
+//     has to get.
+pub fn unread_byte_count(socket: &Socket) -> usize {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+
+        let mut count: libc::c_int = 0;
+        // SAFETY: The descriptor is open, and `count` is a place to write to.
+        unsafe { libc::ioctl(socket.as_raw_fd(), libc::FIONREAD, &raw mut count) };
+        usize::try_from(count).unwrap_or(0)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{FIONREAD, SOCKET, ioctlsocket};
+
+        let mut count: u32 = 0;
+        // SAFETY: The socket is open, and `count` is a place to write to.
+        unsafe { ioctlsocket(socket.as_raw_socket() as SOCKET, FIONREAD, &raw mut count) };
+        count as usize
+    }
+}
+
 /// Asks the system whether the socket is ready for any of `interest` right now.
 pub fn is_ready(socket: &Socket, interest: Interest) -> bool {
     #[cfg(unix)]

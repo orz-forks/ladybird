@@ -132,6 +132,14 @@ private:
         ByteString body { "h3"sv };
     };
 
+    // The rest of a response. It keeps its stream, as freeing that would tell the client that it is over.
+    struct Response {
+        SSL* stream { nullptr };
+        ByteBuffer bytes {};
+        size_t sent { 0 };
+        bool ends { false };
+    };
+
     struct Connection {
         AK_ALLOC_WITH_KMALLOC;
         AK_MAKE_NONCOPYABLE(Connection);
@@ -147,8 +155,8 @@ private:
         {
             for (auto* stream : incoming_streams)
                 SSL_free(stream);
-            for (auto* stream : unfinished_streams)
-                SSL_free(stream);
+            for (auto& response : responses)
+                SSL_free(response.stream);
             SSL_free(control_stream);
             SSL_free(ssl);
         }
@@ -156,8 +164,7 @@ private:
         SSL* ssl { nullptr };
         SSL* control_stream { nullptr };
         Vector<SSL*> incoming_streams;
-        // The streams of requests that the client waits for more on. Freeing one would tell the client that it is over.
-        Vector<SSL*> unfinished_streams;
+        Vector<Response> responses;
     };
 
     void run()
@@ -194,6 +201,9 @@ private:
         connection.incoming_streams.remove_all_matching([&](auto* stream) {
             return read(connection, stream) == StreamIsDone::Yes;
         });
+        connection.responses.remove_all_matching([](auto& response) {
+            return write_more(response) == StreamIsDone::Yes;
+        });
     }
 
     enum class StreamIsDone {
@@ -229,7 +239,7 @@ private:
         auto answer = m_answer.with_locked([](auto const& answer) { return answer; });
 
         if (answer.kind == Http3Answer::None || answer.kind == Http3Answer::HangUp) {
-            connection.unfinished_streams.append(stream);
+            connection.responses.append({ .stream = stream });
             if (answer.kind == Http3Answer::HangUp) {
                 (void)SSL_shutdown_ex(connection.ssl, SSL_SHUTDOWN_FLAG_RAPID | SSL_SHUTDOWN_FLAG_NO_STREAM_FLUSH | SSL_SHUTDOWN_FLAG_NO_BLOCK, nullptr, 0);
                 refuse_datagrams(m_socket.native());
@@ -248,14 +258,26 @@ private:
         for (auto shift : { 24, 16, 8, 0 })
             response.append(static_cast<u8>((length | 0x8000'0000) >> shift));
         response.append(answer.body.bytes());
-        VERIFY(write(stream, response));
+        SSL_set_mode(stream, SSL_MODE_ENABLE_PARTIAL_WRITE | SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+        connection.responses.append({ .stream = stream, .bytes = move(response), .ends = answer.kind == Http3Answer::Whole });
+    }
 
-        if (answer.kind == Http3Answer::Part) {
-            connection.unfinished_streams.append(stream);
-            return;
+    static StreamIsDone write_more(Response& response)
+    {
+        ERR_clear_error();
+        for (;;) {
+            auto unsent = response.bytes.bytes().slice(response.sent);
+            size_t written = 0;
+            if (unsent.is_empty() || SSL_write_ex(response.stream, unsent.data(), unsent.size(), &written) != 1)
+                break;
+            response.sent += written;
         }
-        (void)SSL_stream_conclude(stream, 0);
-        SSL_free(stream);
+        if (response.sent < response.bytes.size() || !response.ends)
+            return StreamIsDone::No;
+
+        (void)SSL_stream_conclude(response.stream, 0);
+        SSL_free(response.stream);
+        return StreamIsDone::Yes;
     }
 
     // NB: Without SSL_MODE_ENABLE_PARTIAL_WRITE, a write that does not take everything fails.

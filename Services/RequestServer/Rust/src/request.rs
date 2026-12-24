@@ -481,6 +481,8 @@ pub struct Request {
 
     easy: Option<Rc<Easy>>,
     easy_is_in_multi: bool,
+    /// Whether libcurl has yet to report the result of the transfer.
+    is_transfer_running: bool,
 
     notify_on_cache_miss: bool,
     informed_client_requires_network: bool,
@@ -1134,6 +1136,7 @@ impl Request {
                 sampled_upload_bytes: 0,
                 easy: None,
                 easy_is_in_multi: false,
+                is_transfer_running: false,
                 notify_on_cache_miss: parameters.notify_on_cache_miss,
                 informed_client_requires_network: false,
                 informed_client_request_started: false,
@@ -2088,8 +2091,23 @@ impl Request {
         });
     }
 
+    /// Whether the transfer of the request is under way over HTTP/3, in the tunnel that has this socket.
+    pub fn uses_http3_tunnel(&self, socket: curl_socket_t) -> bool {
+        // NB: A transfer that is over still has the socket of its connection while others use that.
+        self.is_transfer_running
+            && self.alternative_service.is_some()
+            && self.easy.as_ref().and_then(|easy| easy.active_socket()) == Some(socket)
+    }
+
+    /// Fails the transfer, as the proxy closed the tunnel that it was in.
+    pub fn tunnel_closed(&mut self) {
+        self.detach_curl_handle_from_multi();
+        self.notify_fetch_complete(CURLE_RECV_ERROR);
+    }
+
     /// Takes the result of the transfer, once libcurl is done with it.
     pub fn notify_fetch_complete(&mut self, result_code: c_int) {
+        self.is_transfer_running = false;
         // NB: A request that failed inside one of libcurl's callbacks has already told its client so. libcurl still
         //     reports the transfer that the callback aborted, which there is nothing left to do with.
         if self.is_complete() {
@@ -3692,6 +3710,7 @@ impl Request {
         self.mark_lifecycle_event(LifecycleEvent::CurlAdded);
         self.multi.add(&easy);
         self.easy_is_in_multi = true;
+        self.is_transfer_running = true;
     }
 
     /// Creates the easy handle of the request. Returns false if the request failed over it.
@@ -4400,6 +4419,7 @@ impl Request {
             self.multi.remove(easy);
         }
         self.easy_is_in_multi = false;
+        self.is_transfer_running = false;
     }
 
     fn free_curl_structs(&mut self) {

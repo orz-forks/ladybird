@@ -35,7 +35,7 @@ use crate::alternative_services::AlternativeServiceCache;
 use crate::certificate_exceptions::add_certificate_exception;
 use crate::client::{Client, PendingWebSocket, post};
 use crate::curl::{ConnectionPolicy, Multi};
-use crate::curl_sys::CURL;
+use crate::curl_sys::{CURL, curl_socket_t};
 use crate::debug::{REQUESTSERVER_DEBUG, REQUESTSERVER_WIRE_DEBUG};
 use crate::dns::{self, DnsSettings, Resolver};
 use crate::ipc_types::{
@@ -451,6 +451,25 @@ impl Server {
         false
     }
 
+    /// Ends the requests whose HTTP/3 connection was in a tunnel that the proxy closed. Returns whether there were any.
+    fn tunnel_closed(&self, socket: curl_socket_t) -> bool {
+        // NB: Ending a request may start another transfer.
+        let requests: Vec<RequestRef> = self
+            .transfers
+            .borrow()
+            .values()
+            .filter_map(|transfer| match transfer {
+                Transfer::Request(request) => request.upgrade(),
+                Transfer::AiaFetch(_) | Transfer::WebSocket(_) => None,
+            })
+            .filter(|request| request.borrow().uses_http3_tunnel(socket))
+            .collect();
+        for request in &requests {
+            request.borrow_mut().tunnel_closed();
+        }
+        !requests.is_empty()
+    }
+
     pub fn register_response_body_filter(&self, filter_id: u64, request: Weak<RefCell<Request>>) {
         self.response_body_filters.borrow_mut().insert(filter_id, request);
     }
@@ -495,6 +514,10 @@ impl Server {
             if let Some(server) = weak_server.upgrade() {
                 server.transfers_done(done);
             }
+        });
+        let weak_server = self.this.clone();
+        multi.set_on_tunnel_closed(move |socket| {
+            weak_server.upgrade().is_some_and(|server| server.tunnel_closed(socket))
         });
         Some(multi)
     }

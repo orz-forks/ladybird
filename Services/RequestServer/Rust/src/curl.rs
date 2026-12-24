@@ -53,6 +53,10 @@ struct CallbackState {
 }
 
 type OnDone = Rc<dyn Fn(&[(*mut CURL, c_int)])>;
+type OnTunnelClosed = Rc<dyn Fn(curl_socket_t) -> bool>;
+
+/// How often libcurl may try a socket that the proxy has closed while it still waits for something on it.
+const CLOSED_SOCKET_INTERVAL: Duration = Duration::from_millis(50);
 
 pub struct Multi {
     handle: *mut CURLM,
@@ -61,6 +65,9 @@ pub struct Multi {
     timer: RefCell<Option<JoinHandle<()>>>,
     /// Called with every transfer that libcurl reports as done in one pass, and their results.
     on_done: RefCell<Option<OnDone>>,
+    /// Called with the socket of a tunnel that the proxy closed, to end what libcurl would not. Returns whether there
+    /// was any of that.
+    on_tunnel_closed: RefCell<Option<OnTunnelClosed>>,
     this: Weak<Multi>,
 }
 
@@ -426,6 +433,7 @@ impl Multi {
             watches: RefCell::default(),
             timer: RefCell::default(),
             on_done: RefCell::default(),
+            on_tunnel_closed: RefCell::default(),
             this: this.clone(),
         });
 
@@ -493,6 +501,11 @@ impl Multi {
 
     pub fn set_on_done(&self, on_done: impl Fn(&[(*mut CURL, c_int)]) + 'static) {
         *self.on_done.borrow_mut() = Some(Rc::new(on_done));
+    }
+
+    /// Only a multi handle with a proxy socket calls this back.
+    pub fn set_on_tunnel_closed(&self, on_tunnel_closed: impl Fn(curl_socket_t) -> bool + 'static) {
+        *self.on_tunnel_closed.borrow_mut() = Some(Rc::new(on_tunnel_closed));
     }
 
     /// Has an easy handle make every connection to the proxy socket, and have the proxy tunnel each to where it goes.
@@ -650,11 +663,31 @@ impl Multi {
             return;
         };
 
+        // How many calls in a row did nothing about a socket that the proxy has closed.
+        let mut idle_calls = 0;
         loop {
             let Ok(readiness) = watched_socket.ready(interest).await else {
                 return;
             };
             let ready = readiness.ready();
+
+            let Some(multi) = multi.upgrade() else {
+                return;
+            };
+            // NB: libcurl does not notice when a tunnel for HTTP/3 is at its end, and tries the socket over and over
+            //     until it runs into a timeout. If the tunnel broke off, one of the requests in it gets the error, and
+            //     the others are left with an end like that. So once libcurl had two calls to take what arrived last,
+            //     whatever is still in the tunnel ends here.
+            // NB: libcurl may have closed the socket in the last call, and opened another one with the same number. This
+            //     task was aborted then, and does not get past the await above.
+            let is_closed =
+                multi.callback_state.proxy_socket.is_some() && (ready.is_read_closed() || ready.is_write_closed());
+            if is_closed && idle_calls >= 2 && multi.tunnel_closed(socket) {
+                drop(multi);
+                tokio::task::yield_now().await;
+                continue;
+            }
+
             let mut event_bitmask = 0;
             if ready.is_readable() || ready.is_read_closed() {
                 event_bitmask |= CURL_CSELECT_IN;
@@ -665,23 +698,34 @@ impl Multi {
             if ready.is_error() {
                 event_bitmask |= CURL_CSELECT_ERR;
             }
-
-            let Some(multi) = multi.upgrade() else {
-                return;
-            };
+            let unread_byte_count = is_closed.then(|| socket::unread_byte_count(&watched_socket.socket()));
             // NB: If libcurl stops watching the socket during this call, the task is aborted at its next await.
             multi.note_event_tick("curl-socket-ready");
             multi.socket_action("multi_socket_action(socket)", socket, event_bitmask);
             drop(multi);
 
+            let is_idle_call =
+                unread_byte_count.is_some_and(|count| count == socket::unread_byte_count(&watched_socket.socket()));
+            idle_calls = if is_idle_call { idle_calls + 1 } else { 0 };
+
             // NB: The runtime reports readiness once per change, but libcurl expects to be called for as long as the
             //     socket is ready, so the readiness is only cleared once the socket really is not ready anymore.
-            if socket::is_ready(&watched_socket.socket(), interest) {
+            if idle_calls > 2 {
+                // NB: Nothing more happens on the socket, but libcurl waits for two seconds to be able to say goodbye on
+                //     it before it closes a connection for HTTP/3.
+                tokio::time::sleep(CLOSED_SOCKET_INTERVAL).await;
+            } else if socket::is_ready(&watched_socket.socket(), interest) {
                 tokio::task::yield_now().await;
             } else {
                 readiness.clear();
             }
         }
+    }
+
+    /// Tells whoever has transfers over a tunnel that the proxy closed it. Returns whether that ended any of them.
+    fn tunnel_closed(&self, socket: curl_socket_t) -> bool {
+        let on_tunnel_closed = self.on_tunnel_closed.borrow().clone();
+        on_tunnel_closed.is_some_and(|on_tunnel_closed| on_tunnel_closed(socket))
     }
 
     fn report_done_transfers(&self) {
