@@ -287,6 +287,18 @@ impl Easy {
         }
     }
 
+    /// Has libcurl call `callback` each time that it is about to send the request, which it may do more than once.
+    ///
+    /// # Safety
+    /// `data` must be what `callback` expects, for as long as the handle lives.
+    pub unsafe fn set_sending_callback(&self, callback: curl_prereq_callback, data: *const c_void) {
+        // SAFETY: The handle is alive, and the options take a callback and a pointer for it.
+        unsafe {
+            curl_easy_setopt(self.as_ptr(), CURLOPT_PREREQFUNCTION, callback);
+            curl_easy_setopt(self.as_ptr(), CURLOPT_PREREQDATA, data);
+        }
+    }
+
     /// Has libcurl call `callback` with each SSL context that it makes for the handle, and with a pointer to `data`,
     /// or with null if there is none. The handle keeps the data alive.
     ///

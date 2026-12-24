@@ -56,6 +56,7 @@ use crate::ipc_types::{
 use crate::pipe::{self, PipeEnd, Received, UnwatchedPipeEnd};
 use crate::response_body_filter::{self, FilterFailure, ResponseBodyFilter};
 use crate::server::{Server, Transfer};
+use crate::socket::{self, Socket};
 use crate::tls;
 use crate::wire_log::{self, LifecycleEvent, WireStats};
 
@@ -483,6 +484,8 @@ pub struct Request {
     easy_is_in_multi: bool,
     /// Whether libcurl has yet to report the result of the transfer.
     is_transfer_running: bool,
+    /// The tunnel that the request was last sent in, if the transfer is not to send it again once that is gone.
+    tunnel_sent_in: Option<Socket>,
 
     notify_on_cache_miss: bool,
     informed_client_requires_network: bool,
@@ -883,6 +886,23 @@ pub fn to_wire_cookie(cookie: ParsedCookie) -> HTTP_Cookie_ParsedCookie {
     }
 }
 
+/// Keeps libcurl from sending a request once more after the tunnel that it was in is gone.
+unsafe extern "C" fn before_request_is_sent(
+    user_data: *mut c_void,
+    _: *mut c_char,
+    _: *mut c_char,
+    _: c_int,
+    _: c_int,
+) -> c_int {
+    // SAFETY: libcurl passes the request that the easy handle was given, which is alive while the handle is.
+    let mut request = unsafe { &*user_data.cast::<RefCell<Request>>() }.borrow_mut();
+    if request.tunnel_sent_in.as_ref().is_some_and(socket::has_hung_up) {
+        return CURL_PREREQFUNC_ABORT;
+    }
+    request.tunnel_sent_in = request.easy.as_ref().and_then(|easy| easy.duplicate_active_socket());
+    CURL_PREREQFUNC_OK
+}
+
 unsafe extern "C" fn on_header_received(
     buffer: *mut c_char,
     size: usize,
@@ -1137,6 +1157,7 @@ impl Request {
                 easy: None,
                 easy_is_in_multi: false,
                 is_transfer_running: false,
+                tunnel_sent_in: None,
                 notify_on_cache_miss: parameters.notify_on_cache_miss,
                 informed_client_requires_network: false,
                 informed_client_request_started: false,
@@ -2108,6 +2129,7 @@ impl Request {
     /// Takes the result of the transfer, once libcurl is done with it.
     pub fn notify_fetch_complete(&mut self, result_code: c_int) {
         self.is_transfer_running = false;
+        self.tunnel_sent_in = None;
         // NB: A request that failed inside one of libcurl's callbacks has already told its client so. libcurl still
         //     reports the transfer that the callback aborted, which there is nothing left to do with.
         if self.is_complete() {
@@ -3971,6 +3993,15 @@ impl Request {
             easy.set_body_callback(on_data_received, this_pointer);
         }
 
+        // NB: When a connection that an earlier request made breaks before anything of the answer is there, libcurl sends
+        //     the request once more by itself. The proxy closes every tunnel of a session as the user picks another
+        //     proxy, so servers would often get such a request twice. libcurl does the same with one that the server
+        //     refused to look at, which is fine. So what counts is whether the tunnel is gone.
+        if self.server.has_proxy_socket() && self.alternative_service.is_some() && !is_idempotent_method(&self.method) {
+            // SAFETY: As above.
+            unsafe { easy.set_sending_callback(before_request_is_sent, this_pointer) };
+        }
+
         // Progress callbacks report how much of a request body curl has sent.
         if REQUESTSERVER_WIRE_DEBUG || (self.kind == RequestType::Fetch && !self.request_body.is_empty()) {
             easy.set_long(CURLOPT_NOPROGRESS, 0);
@@ -4420,6 +4451,7 @@ impl Request {
         }
         self.easy_is_in_multi = false;
         self.is_transfer_running = false;
+        self.tunnel_sent_in = None;
     }
 
     fn free_curl_structs(&mut self) {

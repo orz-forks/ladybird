@@ -47,6 +47,8 @@ pub type curl_ssl_ctx_callback = unsafe extern "C" fn(*mut CURL, *mut c_void, *m
 pub type curl_closesocket_callback = unsafe extern "C" fn(*mut c_void, curl_socket_t) -> c_int;
 /// Takes what the socket is for, and the address that libcurl means to connect it to.
 pub type curl_opensocket_callback = unsafe extern "C" fn(*mut c_void, c_int, *mut c_void) -> curl_socket_t;
+/// Takes the addresses and the ports at both ends of the connection that a request is about to be sent on.
+pub type curl_prereq_callback = unsafe extern "C" fn(*mut c_void, *mut c_char, *mut c_char, c_int, c_int) -> c_int;
 pub type curl_sockopt_callback = unsafe extern "C" fn(*mut c_void, curl_socket_t, c_int) -> c_int;
 
 /// The start of what libcurl says about itself, which is all of it that the service reads.
@@ -164,6 +166,7 @@ pub const CURLOPT_HTTPAUTH: LongOption = LongOption(107);
 pub const CURLOPT_PROXYAUTH: LongOption = LongOption(111);
 pub const CURLAUTH_BASIC: c_long = 1;
 pub const CURLOPT_NOPROXY: StringOption = StringOption(10177);
+pub const CURLOPT_PREREQDATA: c_int = 10313;
 pub const CURLOPT_PROTOCOLS_STR: StringOption = StringOption(10318);
 pub const CURLOPT_REDIR_PROTOCOLS_STR: StringOption = StringOption(10319);
 pub const CURLOPT_WRITEFUNCTION: c_int = 20011;
@@ -174,6 +177,9 @@ pub const CURL_SOCKOPT_ALREADY_CONNECTED: c_int = 2;
 pub const CURLOPT_OPENSOCKETFUNCTION: c_int = 20163;
 pub const CURLOPT_CLOSESOCKETFUNCTION: c_int = 20208;
 pub const CURLOPT_XFERINFOFUNCTION: c_int = 20219;
+pub const CURLOPT_PREREQFUNCTION: c_int = 20312;
+pub const CURL_PREREQFUNC_OK: c_int = 0;
+pub const CURL_PREREQFUNC_ABORT: c_int = 1;
 // NB: This is no `OffsetOption`, as it says how many bytes libcurl reads through the pointer of `CURLOPT_POSTFIELDS`.
 pub const CURLOPT_POSTFIELDSIZE_LARGE: c_int = 30120;
 

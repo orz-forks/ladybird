@@ -246,6 +246,15 @@ private:
             }
             return;
         }
+        if (answer.kind == Http3Answer::Rejection) {
+            // https://www.rfc-editor.org/rfc/rfc9114#section-8.1
+            static constexpr u64 h3_request_rejected = 0x10b;
+            SSL_STREAM_RESET_ARGS const reset { .quic_error_code = h3_request_rejected };
+            VERIFY(SSL_stream_reset(stream, &reset, sizeof(reset)) == 1);
+            SSL_free(stream);
+            m_answer.with_locked([](auto& answer) { answer = {}; });
+            return;
+        }
 
         // https://www.rfc-editor.org/rfc/rfc9114#section-7.2
         // A HEADERS frame with only ":status: 200", which is in QPACK's static table, then the type of a DATA frame. Its

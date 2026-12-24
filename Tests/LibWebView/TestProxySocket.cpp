@@ -548,27 +548,42 @@ TEST_CASE(proxy_socket_does_not_repeat_a_post_that_was_sent)
 // As when the user picks another proxy, which carries UDP as well.
 TEST_CASE(proxy_socket_does_not_repeat_a_post_over_a_new_udp_tunnel)
 {
-    for (auto method : { "GET"sv, "POST"sv }) {
-        run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
-            auto& http3_server = browser.origin.http3_server();
-            http3_server.set_answer(Test::Http3Answer::None);
-            PendingRequest request { instance, method, method == "GET"sv ? ""sv : "body"sv, Connection::KeepAlive, url };
-            EXPECT(poll_until([&] { return http3_server.received_requests() == 2; }));
-            // NB: While the RequestServer still has something to send, it finds out that the tunnel is gone.
-            wait_for(AK::Duration::from_milliseconds(200));
+    for (auto tunnel_end : { Test::TestProxy::TunnelEnd::Reset, Test::TestProxy::TunnelEnd::Clean }) {
+        for (auto method : { "GET"sv, "POST"sv }) {
+            run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+                auto& http3_server = browser.origin.http3_server();
+                http3_server.set_answer(Test::Http3Answer::None);
+                PendingRequest request { instance, method, method == "GET"sv ? ""sv : "body"sv, Connection::KeepAlive, url };
+                EXPECT(poll_until([&] { return http3_server.received_requests() == 2; }));
+                // NB: While the RequestServer still has something to send, it finds out that the tunnel is gone.
+                wait_for(AK::Duration::from_milliseconds(200));
 
-            http3_server.set_answer(Test::Http3Answer::Whole);
-            browser.proxy.udp_tunnel_end.store(Test::TestProxy::TunnelEnd::Clean);
-            browser.proxy.close_udp_tunnels();
-            auto const& response = request.wait_until_finished(AK::Duration::from_seconds(2));
-            if (method == "GET"sv)
-                expect_answer_of_origin(response);
-            else
-                EXPECT(response.error.has_value());
-            EXPECT_EQ(browser.origin.tcp_requests().size(), method == "GET"sv ? 2u : 1u);
-            EXPECT_EQ(http3_server.received_requests(), 2u);
-        });
+                http3_server.set_answer(Test::Http3Answer::Whole);
+                browser.proxy.udp_tunnel_end.store(tunnel_end);
+                browser.proxy.close_udp_tunnels();
+                auto const& response = request.wait_until_finished(AK::Duration::from_seconds(2));
+                if (method == "GET"sv) {
+                    // NB: libcurl sends it again by itself after a reset, which is over HTTP/3.
+                    EXPECT(!response.error.has_value());
+                    EXPECT_EQ(browser.origin.tcp_requests().size() + http3_server.received_requests(), 4u);
+                } else {
+                    EXPECT(response.error.has_value());
+                    EXPECT_EQ(browser.origin.tcp_requests().size(), 1u);
+                    EXPECT_EQ(http3_server.received_requests(), 2u);
+                }
+            });
+        }
     }
+}
+
+TEST_CASE(proxy_socket_repeats_a_post_that_the_server_refused_to_look_at)
+{
+    run_with_http3_connection<ProxiedBrowser>([&](ProxiedBrowser& browser, auto& instance, StringView url) {
+        auto& http3_server = browser.origin.http3_server();
+        http3_server.set_answer(Test::Http3Answer::Rejection);
+        expect_answer_over_http3(fetch(instance, "POST", "body"sv, Connection::KeepAlive, url));
+        EXPECT_EQ(http3_server.received_requests(), 3u);
+    });
 }
 
 TEST_CASE(proxy_socket_does_not_repeat_a_request_with_an_answer)

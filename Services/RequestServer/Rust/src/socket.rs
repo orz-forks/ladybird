@@ -8,9 +8,13 @@
 
 use std::io;
 
+#[cfg(unix)]
+use libc::{POLLHUP, POLLIN, POLLOUT};
 use socket2::SockRef;
 pub use socket2::Socket;
 use tokio::io::{Interest, Ready};
+#[cfg(windows)]
+use windows_sys::Win32::Networking::WinSock::{POLLHUP, POLLRDNORM as POLLIN, POLLWRNORM as POLLOUT};
 
 use crate::curl_sys::curl_socket_t;
 
@@ -161,46 +165,51 @@ pub fn unread_byte_count(socket: &Socket) -> usize {
     }
 }
 
+/// Whether the peer closed the socket.
+pub fn has_hung_up(socket: &Socket) -> bool {
+    poll(socket, 0) & POLLHUP != 0
+}
+
 /// Asks the system whether the socket is ready for any of `interest` right now.
 pub fn is_ready(socket: &Socket, interest: Interest) -> bool {
+    let mut events = 0;
+    if interest.is_readable() {
+        events |= POLLIN;
+    }
+    if interest.is_writable() {
+        events |= POLLOUT;
+    }
+    poll(socket, events) != 0
+}
+
+/// Returns which of `events` the system reports for the socket right now, and what it reports without being asked.
+fn poll(socket: &Socket, events: i16) -> i16 {
     #[cfg(unix)]
     {
         use std::os::fd::AsRawFd;
 
-        let mut events = 0;
-        if interest.is_readable() {
-            events |= libc::POLLIN;
-        }
-        if interest.is_writable() {
-            events |= libc::POLLOUT;
-        }
         let mut poll_fd = libc::pollfd {
             fd: socket.as_raw_fd(),
             events,
             revents: 0,
         };
         // SAFETY: This polls the one descriptor that `poll_fd` describes.
-        unsafe { libc::poll(&raw mut poll_fd, 1, 0) > 0 }
+        unsafe { libc::poll(&raw mut poll_fd, 1, 0) };
+        poll_fd.revents
     }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawSocket;
-        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, POLLWRNORM, SOCKET, WSAPOLLFD, WSAPoll};
+        use windows_sys::Win32::Networking::WinSock::{SOCKET, WSAPOLLFD, WSAPoll};
 
-        let mut events = 0;
-        if interest.is_readable() {
-            events |= POLLRDNORM;
-        }
-        if interest.is_writable() {
-            events |= POLLWRNORM;
-        }
         let mut poll_fd = WSAPOLLFD {
             fd: socket.as_raw_socket() as SOCKET,
             events,
             revents: 0,
         };
         // SAFETY: This polls the one socket that `poll_fd` describes.
-        unsafe { WSAPoll(&raw mut poll_fd, 1, 0) > 0 }
+        unsafe { WSAPoll(&raw mut poll_fd, 1, 0) };
+        poll_fd.revents
     }
 }
 

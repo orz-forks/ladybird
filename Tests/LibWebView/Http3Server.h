@@ -30,6 +30,9 @@ enum class Http3Answer {
     Part,
     // Leaves the client waiting.
     None,
+    // Refuses one request without having looked at it, as a server does that no longer wants to use the connection, and
+    // answers the next one with the whole body "h3".
+    Rejection,
     // Ends the connection, and everything that comes to the port is refused from then on.
     HangUp,
 };
