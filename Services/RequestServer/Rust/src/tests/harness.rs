@@ -399,7 +399,21 @@ impl TestService {
         Request: AsyncMessage<Endpoint = request_server_control::Endpoint>,
         Request::Response: Send + 'static,
     {
-        self.connection.call(timeout, request, |_| {}).await
+        self.call_observing(timeout, request, |_| {}).await
+    }
+
+    /// As `call()`, but observes what the service sends before the answer.
+    pub async fn call_observing<Request>(
+        &mut self,
+        timeout: Duration,
+        request: Request,
+        observe: impl FnMut((request_server_control_client::Message, ReplyTo)),
+    ) -> Request::Response
+    where
+        Request: AsyncMessage<Endpoint = request_server_control::Endpoint>,
+        Request::Response: Send + 'static,
+    {
+        self.connection.call(timeout, request, observe).await
     }
 
     /// Lets a bound client make requests for documents of a frame site under a top-level site.

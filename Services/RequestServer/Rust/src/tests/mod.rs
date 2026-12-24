@@ -7,6 +7,9 @@
 //! Tests that run the whole service on the thread of the test, and speak to it as the UI process and its clients do.
 
 // NB: Not every test needs all of what the harness has.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod fake_proxy;
 #[allow(dead_code)]
 mod harness;
 #[allow(dead_code)]
@@ -26,6 +29,9 @@ mod network_usage;
 // NB: Only on Linux does the service have the UI process look names up, which is what these tests answer for.
 #[cfg(target_os = "linux")]
 mod proxy_host_resolution;
+// NB: Only Linux has a proxy socket.
+#[cfg(target_os = "linux")]
+mod proxy_socket;
 mod request_timing_info;
 mod response_body_filter;
 mod shared_connections;

@@ -1,0 +1,364 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+//! With a proxy socket, everything goes through the proxy behind it, and nothing is looked up or connected to
+//! otherwise.
+
+use std::time::Duration;
+
+use libhttp_rust::cache::CacheMode;
+use libipc_rust::ReplyTo;
+use libipc_rust::wire::ByteString;
+use tokio::net::UdpSocket;
+
+use super::certificate_exceptions::{
+    CA_CERTIFICATE, DEVICE_NAME_CERTIFICATE, DEVICE_NAME_KEY, options_trusting, start_server,
+};
+use super::fake_proxy::{FakeProxy, authorization, set_credentials};
+use super::harness::{
+    TIMEOUT, TemporaryDirectory, TestClient, TestHttpServer, TestService, default_options, header, run_test,
+    start_request, wire_url,
+};
+use super::network_usage::start_websocket_server;
+use crate::ipc_types::{
+    HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus,
+    RequestServer_CacheLevel, RequestServer_SiteBinding, Requests_NetworkError, request_client, request_server,
+    request_server_control, request_server_control_client,
+};
+use crate::server::Options;
+
+const CREDENTIALS: Option<(&str, &str)> = Some(("work", "secret"));
+
+const RESPONSE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+
+/// A request that asks the UI process for nothing.
+fn request(request_id: u64, url: &str) -> request_server::messages::StartRequest {
+    request_server::messages::StartRequest {
+        cache_mode: HTTP_CacheMode(CacheMode::NoStore),
+        include_credentials: HTTP_Cookie_IncludeCredentials::No,
+        ..start_request(request_id, url)
+    }
+}
+
+fn websocket(websocket_id: u64, url: &str) -> request_server::messages::WebsocketConnect {
+    request_server::messages::WebsocketConnect {
+        websocket_id,
+        url: wire_url(url),
+        network_isolation_key: None,
+        origin: ByteString(b"https://device.test".to_vec()),
+        protocols: Vec::new(),
+        extensions: Vec::new(),
+        additional_request_headers: Vec::new(),
+        originating_page_id: 0,
+        same_site_context: HTTP_Cookie_SameSiteContext {
+            status: HTTP_Cookie_SameSiteStatus::CrossSite,
+            is_top_level_navigation: false,
+            is_safe_method: false,
+        },
+        include_credentials: HTTP_Cookie_IncludeCredentials::No,
+        web_request_type: ByteString(Vec::new()),
+        web_request_document_url: None,
+        web_request_document_namespace_id: None,
+        web_request_document_local_id: None,
+    }
+}
+
+fn preconnect(request_id: u64, url: &str) -> request_server::messages::EnsureConnection {
+    request_server::messages::EnsureConnection {
+        request_id,
+        url: wire_url(url),
+        cache_level: RequestServer_CacheLevel::CreateConnection,
+    }
+}
+
+async fn connect_client(service: &mut TestService) -> TestClient {
+    service.connect_client(RequestServer_SiteBinding::Unrestricted).await
+}
+
+async fn fetch(client: &mut TestClient, request_id: u64, url: &str) -> Option<Requests_NetworkError> {
+    client.post(request(request_id, url));
+    client.wait_for_request_finished(request_id).await.network_error
+}
+
+/// Returns whether a WebSocket completes its opening handshake.
+async fn connect_websocket(client: &mut TestClient, websocket_id: u64, url: &str) -> bool {
+    client.post(websocket(websocket_id, url));
+    client
+        .wait_for(|message| match message {
+            request_client::Message::WebsocketConnected(connected) if connected.websocket_id == websocket_id => {
+                Some(true)
+            }
+            request_client::Message::WebsocketErrored(errored) if errored.websocket_id == websocket_id => Some(false),
+            _ => None,
+        })
+        .await
+}
+
+/// Fails the test when the service has the UI process look a name up.
+fn expect_no_lookup(message: &request_server_control_client::Message) {
+    if let request_server_control_client::Message::ResolveHostWithSystemResolver(resolve) = message {
+        panic!(
+            "the service looks {} up",
+            String::from_utf8_lossy(&resolve.host.0).into_owned()
+        );
+    }
+}
+
+/// Waits for `done`, during which no name may be looked up.
+async fn without_lookups<Output>(service: &mut TestService, done: impl Future<Output = Output>) -> Output {
+    service
+        .handle_messages_until(done, |_, message, _: ReplyTo| expect_no_lookup(&message))
+        .await
+}
+
+/// A DNS server that the session is set to use and that never answers.
+struct SilentDnsServer(UdpSocket);
+
+impl SilentDnsServer {
+    async fn start(service: &TestService) -> Self {
+        let server = Self(
+            UdpSocket::bind("127.0.0.1:0")
+                .await
+                .expect("a local port for the DNS server"),
+        );
+        service.post(request_server_control::messages::SetDnsServer {
+            host_or_address: ByteString(b"127.0.0.1".to_vec()),
+            port: server.port(),
+            use_tls: false,
+            validate_dnssec_locally: false,
+        });
+        server
+    }
+
+    fn port(&self) -> u16 {
+        self.0.local_addr().expect("the address of the DNS server").port()
+    }
+
+    async fn expect_no_query(&self) {
+        let mut buffer = [0; 512];
+        let query = tokio::time::timeout(Duration::from_millis(100), self.0.recv_from(&mut buffer)).await;
+        assert!(query.is_err(), "the service asks the DNS server");
+    }
+}
+
+#[test]
+fn http_requests_tunnel_with_the_http_username() {
+    let proxy = FakeProxy::start();
+    run_test(proxy.options(), async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let server = TestHttpServer::start(RESPONSE).await;
+        proxy.route("origin.example:80", server.port());
+
+        let mut client = connect_client(&mut service).await;
+        client.post(request_server::messages::StartRequest {
+            request_headers: vec![header("X-For-The-Origin", "1")],
+            ..request(1, "http://origin.example/resource")
+        });
+        assert_eq!(client.wait_for_request_finished(1).await.network_error, None);
+        assert_eq!(client.read_whole_body(1).await, b"hi");
+
+        let [asked] = &proxy.requests()[..] else {
+            panic!("the request takes one tunnel: {:?}", proxy.requests());
+        };
+        assert!(!asked.is_udp);
+        assert_eq!(asked.target, "origin.example:80");
+        assert_eq!(asked.authorization, authorization("work.http", "secret"));
+        assert!(!asked.head.contains("X-For-The-Origin"), "{}", asked.head);
+
+        let [head] = &server.request_heads()[..] else {
+            panic!("the origin gets one request: {:?}", server.request_heads());
+        };
+        assert!(head.starts_with("GET /resource HTTP/1.1\r\n"), "{head}");
+        assert!(head.contains("X-For-The-Origin: 1"), "{head}");
+        assert!(!head.to_ascii_lowercase().contains("proxy-"), "{head}");
+    });
+}
+
+#[test]
+fn https_requests_and_websockets_use_their_username() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let tls_server = start_server(DEVICE_NAME_CERTIFICATE, DEVICE_NAME_KEY);
+        proxy.route("device.test:443", tls_server.port());
+        let (websocket_url, websocket_server) = start_websocket_server("hello").await;
+        let websocket_port = websocket_url.trim_end_matches('/').rsplit(':').next();
+        let websocket_port = websocket_port.and_then(|port| port.parse().ok());
+        proxy.route("device.test:80", websocket_port.expect("a URL with a port"));
+
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(fetch(&mut client, 1, "https://device.test/").await, None);
+        assert!(connect_websocket(&mut client, 1, "wss://device.test/").await);
+        assert!(connect_websocket(&mut client, 2, "ws://device.test/").await);
+
+        let asked: Vec<_> = proxy
+            .requests()
+            .into_iter()
+            .map(|request| (request.target, request.authorization))
+            .collect();
+        let secure = ("device.test:443".to_owned(), authorization("work", "secret"));
+        let insecure = ("device.test:80".to_owned(), authorization("work.http", "secret"));
+        assert_eq!(asked, [secure.clone(), secure, insecure]);
+
+        websocket_server.abort();
+    });
+}
+
+#[test]
+fn nothing_that_a_page_loads_is_looked_up() {
+    for has_dns_server in [false, true] {
+        let proxy = FakeProxy::start();
+        run_test(proxy.options(), async |mut service| {
+            let dns_server = if has_dns_server {
+                Some(SilentDnsServer::start(&service).await)
+            } else {
+                None
+            };
+            set_credentials(&mut service, CREDENTIALS).await;
+            let server = TestHttpServer::start(RESPONSE).await;
+            proxy.route("origin.example:80", server.port());
+
+            let mut client = connect_client(&mut service).await;
+            without_lookups(&mut service, async {
+                assert_eq!(fetch(&mut client, 1, "http://origin.example/").await, None);
+                // The proxy leads nowhere for these, which is enough to see that it was asked.
+                assert!(!connect_websocket(&mut client, 1, "ws://websocket.example/").await);
+                client.post(preconnect(2, "https://preconnect.example/"));
+                client.read_messages_until(|_| proxy.requests().len() == 3).await;
+            })
+            .await;
+
+            let targets: Vec<_> = proxy.requests().into_iter().map(|request| request.target).collect();
+            assert_eq!(
+                targets,
+                ["origin.example:80", "websocket.example:80", "preconnect.example:443"]
+            );
+            if let Some(dns_server) = dns_server {
+                dns_server.expect_no_query().await;
+            }
+        });
+    }
+}
+
+#[test]
+fn clients_can_have_no_name_looked_up() {
+    let lookup = |host: &str, cache_only| request_server::messages::ResolveHost {
+        host: ByteString(host.as_bytes().to_vec()),
+        cache_only,
+        bypass_cache: false,
+    };
+
+    // NB: The session has no proxy at all when it has no credentials, but the names are as much of a secret then.
+    for (credentials, has_dns_server) in [(None, false), (None, true), (CREDENTIALS, false), (CREDENTIALS, true)] {
+        let proxy = FakeProxy::start();
+        run_test(proxy.options(), async |mut service| {
+            let dns_server = if has_dns_server {
+                Some(SilentDnsServer::start(&service).await)
+            } else {
+                None
+            };
+            set_credentials(&mut service, credentials).await;
+
+            let mut client = connect_client(&mut service).await;
+            without_lookups(&mut service, async {
+                let resolve = client.call(lookup("origin.example", false));
+                let resolved = client.answer(resolve).await;
+                assert!(resolved.addresses.is_empty());
+                assert!(resolved.canonical_name.0.is_empty());
+
+                let probe = client.call(request_server::messages::ProbeHost {
+                    host: ByteString(b"router".to_vec()),
+                });
+                let probed = client.answer(probe).await;
+                assert!(probed.addresses.is_empty());
+                assert!(probed.canonical_name.0.is_empty());
+
+                // The resolver answers for this name by itself elsewhere, whether or not it may ask anyone.
+                let resolve = client.call(lookup("localhost", true));
+                assert!(client.answer(resolve).await.addresses.is_empty());
+            })
+            .await;
+
+            if let Some(dns_server) = dns_server {
+                dns_server.expect_no_query().await;
+            }
+            assert_eq!(proxy.connection_count(), 0);
+        });
+    }
+}
+
+#[test]
+fn no_dns_server_is_detected() {
+    for credentials in [None, CREDENTIALS] {
+        let proxy = FakeProxy::start();
+        run_test(proxy.options(), async |mut service| {
+            set_credentials(&mut service, credentials).await;
+            let dns_server = SilentDnsServer::start(&service).await;
+            for host in ["dns.example", "127.0.0.1"] {
+                let detection = request_server_control::messages::DetectDnsServer {
+                    host: ByteString(host.as_bytes().to_vec()),
+                    port: dns_server.port(),
+                };
+                let detected = service
+                    .call_observing(TIMEOUT, detection, |(message, _)| expect_no_lookup(&message))
+                    .await;
+                assert!(detected.server.0.is_empty());
+            }
+            dns_server.expect_no_query().await;
+            assert_eq!(proxy.connection_count(), 0);
+        });
+    }
+}
+
+#[test]
+fn requests_without_credentials_fail_without_a_connection() {
+    let proxy = FakeProxy::start();
+    run_test(proxy.options(), async |mut service| {
+        let server = TestHttpServer::start(RESPONSE).await;
+        proxy.route("origin.example:80", server.port());
+
+        let mut client = connect_client(&mut service).await;
+        without_lookups(&mut service, async {
+            client.post(preconnect(1, "http://origin.example/"));
+            assert_eq!(
+                fetch(&mut client, 2, "http://origin.example/").await,
+                Some(Requests_NetworkError::ProxyFailed)
+            );
+            assert!(!connect_websocket(&mut client, 1, "ws://origin.example/").await);
+        })
+        .await;
+
+        // The client is served once the session has credentials, and no longer once it has none.
+        set_credentials(&mut service, CREDENTIALS).await;
+        assert_eq!(fetch(&mut client, 3, "http://origin.example/").await, None);
+        set_credentials(&mut service, None).await;
+        assert_eq!(
+            fetch(&mut client, 4, "http://origin.example/").await,
+            Some(Requests_NetworkError::ProxyFailed)
+        );
+
+        // The proxy takes connections in the order that they were made, so it would have seen one of a request before
+        // the one that it served.
+        assert_eq!(proxy.connection_count(), 1);
+        assert_eq!(server.request_heads().len(), 1);
+    });
+}
+
+#[test]
+fn without_a_proxy_socket_credentials_change_nothing() {
+    run_test(default_options(), async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let server = TestHttpServer::start(RESPONSE).await;
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(fetch(&mut client, 1, &server.url("/")).await, None);
+        assert!(server.request_heads()[0].starts_with("GET / HTTP/1.1\r\n"));
+    });
+}

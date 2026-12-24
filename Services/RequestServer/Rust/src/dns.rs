@@ -637,6 +637,12 @@ impl Resolver {
     }
 
     pub async fn lookup_records(&self, name: &str, types: &[ResourceType], options: LookupOptions) -> LookupOutcome {
+        // Whoever sees a lookup learns where the session goes. The proxy behind the proxy socket looks names up by itself,
+        // so none is looked up here, whoever asks for it and whether or not the session has credentials.
+        // NB: Without the server, nobody can tell whether there is a proxy socket, and nobody waits for the answer.
+        if self.server.upgrade().is_none_or(|server| server.has_proxy_socket()) {
+            return Err("Only the proxy looks names up".to_owned());
+        }
         let (sender, receiver) = oneshot::channel();
         {
             let lookup = self

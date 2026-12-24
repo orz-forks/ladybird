@@ -53,7 +53,7 @@ async fn wait_for_network_usage(
 }
 
 /// A local WebSocket server that greets every client with a text message. Returns the URL that it serves.
-async fn start_websocket_server(greeting: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+pub(super) async fn start_websocket_server(greeting: &'static str) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind(("127.0.0.1", 0))
         .await
         .expect("a local port to listen on");

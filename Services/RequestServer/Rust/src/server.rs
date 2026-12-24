@@ -753,6 +753,13 @@ impl request_server_control::Handler for Rc<Server> {
         message: control::DetectDnsServer,
         reply: Reply<control::DetectDnsServerResponse>,
     ) -> Result<(), Misbehavior> {
+        // The session uses no DNS server with a proxy socket, so there is none to find out about.
+        if self.has_proxy_socket() {
+            reply.send(control::DetectDnsServerResponse {
+                server: ByteString::default(),
+            });
+            return Ok(());
+        }
         let host = String::from_utf8_lossy(&message.host.0).into_owned();
         let port = message.port;
         // Preserve local name overrides during detection.
@@ -1251,7 +1258,9 @@ impl request_server::Handler for ClientHandler {
         // Whatever connects to the host would bypass a proxy, and a proxy that resolves names would never see
         // this lookup, so nothing is looked up while one is configured. A lookup in the cache only sends
         // nothing, so it is answered then too.
-        let is_proxied = !server.proxy_configuration.borrow().is_empty() && !options.cache_only;
+        // NB: With a proxy socket, there is a proxy even if the session has none configured.
+        let has_proxy = server.has_proxy_socket() || !server.proxy_configuration.borrow().is_empty();
+        let is_proxied = has_proxy && !options.cache_only;
         let resolver = client.resolver.clone();
         tokio::task::spawn_local(async move {
             let host = String::from_utf8(request.host.0)
@@ -1658,6 +1667,7 @@ impl Server {
         let host = &request.host.0;
         if client.site_binding != RequestServer_SiteBinding::Unrestricted
             || self.process_top_level_site.borrow().is_some()
+            || self.has_proxy_socket()
             || !self.proxy_configuration.borrow().is_empty()
             || host.is_empty()
             || host.len() > 63

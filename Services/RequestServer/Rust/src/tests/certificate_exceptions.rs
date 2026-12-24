@@ -186,7 +186,7 @@ const SELF_SIGNED_AND_NAME_MISMATCH: Requests_CertificateError =
     Requests_CertificateError::SELF_SIGNED.union(Requests_CertificateError::NAME_MISMATCH);
 
 /// Serves HTTPS and WebSocket handshakes with the same certificate on a loopback port.
-fn start_server(certificate: &str, key: &str) -> TlsServer {
+pub(super) fn start_server(certificate: &str, key: &str) -> TlsServer {
     TlsServer::start(certificate, key, ApplicationProtocol::Unnegotiated, |stream| {
         let Some(request) = stream.read_request_head() else {
             return;
@@ -213,7 +213,7 @@ fn start_server(certificate: &str, key: &str) -> TlsServer {
 
 /// What the service is started with to trust the certificates that a fixture root issued, and no others. Names under
 /// the "test" top-level domain, which every request goes to, are this machine.
-fn options_trusting(trusted_ca: Option<&str>, directory: &TemporaryDirectory) -> Options {
+pub(super) fn options_trusting(trusted_ca: Option<&str>, directory: &TemporaryDirectory) -> Options {
     let certificate_path = trusted_ca.map(|trusted_ca| {
         let path = directory.path().join("fixture-root.pem");
         std::fs::write(&path, trusted_ca).expect("the fixture root is written");
