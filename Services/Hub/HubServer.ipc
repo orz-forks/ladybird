@@ -167,6 +167,9 @@ endpoint HubServer
     crash_compositor_process() =|
     launch_devtools_client() =|
     reset_private_browsing_session() =|
+    // The settings of the ordinary session, which private sessions share, and of a container. They hold secrets: never log
+    // them.
+    set_main_session_settings(WebView::SessionSettings settings) =|
     set_container_settings(String container, WebView::SessionSettings settings) =|
     clear_container_data(String container) =|
     ui_info_changed(Hub::UIInfo info) =|

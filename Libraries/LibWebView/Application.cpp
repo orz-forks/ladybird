@@ -2371,15 +2371,27 @@ void Application::set_container_settings(String const& container, SessionSetting
     if (!session)
         return;
 
-    // A live session takes the new settings at once, so that the container's open tabs show them as soon as they
-    // load again.
+    // NB: The session keeps its settings in one place, so this has to be a copy of the old ones.
     auto old_settings = session->settings();
     session->set_container_settings({}, move(settings));
-    auto const& new_settings = session->settings();
+    session_settings_changed(old_settings, session->settings(), [&](BrowsingSession const& other) { return &other == session.ptr(); });
+}
 
+void Application::set_main_session_settings(SessionSettings settings)
+{
+    // Only containers can be temporary.
+    settings.is_temporary = false;
+    auto old_settings = exchange(m_main_session_settings, move(settings));
+    session_settings_changed(old_settings, m_main_session_settings, [](BrowsingSession const& session) { return !session.container().has_value(); });
+}
+
+// NB: Pages show their new languages and time zone at once, and requests use the new network settings from the next one on.
+void Application::session_settings_changed(SessionSettings const& old_settings, SessionSettings const& new_settings, Function<bool(BrowsingSession const&)> const& has_them)
+{
     if (old_settings.proxy_credentials != new_settings.proxy_credentials || old_settings.http2 != new_settings.http2 || old_settings.proxy != new_settings.proxy) {
         m_request_server_manager->for_each_instance([&](RequestServerInstance& instance) {
-            if (instance.session() == session.ptr())
+            // NB: A RequestServer may outlive its session.
+            if (auto const* session = instance.session(); session && has_them(*session))
                 apply_session_network_settings(instance.control_client(), *session);
             return IterationDecision::Continue;
         });
@@ -2387,20 +2399,20 @@ void Application::set_container_settings(String const& container, SessionSetting
 
     if (old_settings.preferred_languages != new_settings.preferred_languages) {
         ViewImplementation::for_each_view([&](ViewImplementation& view) {
-            if (&view.session() == session.ptr())
+            if (has_them(view.session()))
                 view.session_languages_changed();
             return IterationDecision::Continue;
         });
+        // NB: A worker has its own connection to the process of its page, which may still have the old languages on their
+        //     way as the page's connection brings the new ones. So the worker's has to bring the new ones as well.
         WorkerAgentManager::the().update_preferred_languages();
+        update_ui_process_loader_config();
     }
 
     if (old_settings.time_zone != new_settings.time_zone) {
-        Optional<String> time_zone;
-        if (auto zone = session->time_zone(); zone.has_value())
-            time_zone = MUST(String::from_utf8(*zone));
         WebContentClient::for_each_client([&](WebContentClient& client) {
-            if (&client.session() == session.ptr())
-                client.async_set_time_zone(time_zone);
+            if (has_them(client.session()))
+                client.async_set_time_zone(client.session().time_zone().map([](auto time_zone) { return MUST(String::from_utf8(time_zone)); }));
             return IterationDecision::Continue;
         });
     }

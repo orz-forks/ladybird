@@ -95,6 +95,7 @@ APPLICATION_METHODS = {
     "dump_cookies",
     "crash_compositor_process",
     "reset_private_browsing_session",
+    "set_main_session_settings",
     "set_extension_pinned",
     "extension_sidebar_opened",
     "destroy_view",

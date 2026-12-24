@@ -22,6 +22,8 @@ namespace Test {
 Web::HTML::CrossProcessId next_renderer_allocated_id(WebView::WebContentClient const&);
 
 NonnullOwnPtr<WebView::HeadlessWebView> create_view();
+// Other headless views are in the ordinary or the private session.
+NonnullOwnPtr<WebView::HeadlessWebView> create_view_in_session(WebView::BrowsingSession&);
 
 // Returns whether the condition held before the timeout.
 bool spin_until(Function<bool()> condition, AK::Duration timeout = AK::Duration::from_seconds(10));

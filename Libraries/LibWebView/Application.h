@@ -360,6 +360,8 @@ public:
     static BrowsingSession& default_session() { return *the().m_default_session; }
     // The settings of the ordinary session, which private sessions share.
     static SessionSettings const& main_session_settings() { return the().m_main_session_settings; }
+    // The sessions that have them take the new ones at once.
+    void set_main_session_settings(SessionSettings);
     // The languages of a session whose settings name none.
     static Vector<String> const& fallback_languages();
     // The private session, while a view or a process keeps it.
@@ -371,7 +373,7 @@ public:
     // asked for, and ends once the container's views, processes and downloads are gone, when its RequestServers exit
     // too. A temporary container's site data goes with its session.
     static NonnullRefPtr<BrowsingSession> session_for_container(String const& container);
-    // What the container's sessions begin with from now on.
+    // What the container's sessions begin with from now on. One that is there already takes them at once.
     void set_container_settings(String const& container, SessionSettings);
     // Forgets the container's cookies, storage, service workers, HTTP authentication, HSTS policies, site permissions
     // and certificate exceptions, and leaves its disk cache behind.
@@ -1016,6 +1018,8 @@ private:
     // What the languages of the system come to, see Settings::languages_for_platform().
     Vector<String> m_system_languages;
     HashMap<String, SessionSettings> m_container_settings;
+    // Has every process of the sessions that have the settings know of what changed in them.
+    void session_settings_changed(SessionSettings const& old_settings, SessionSettings const& new_settings, Function<bool(BrowsingSession const&)> const& has_them);
     // Each container's session while it lasts.
     HashMap<String, WeakPtr<BrowsingSession>> m_container_sessions;
     ByteString container_directory(StringView container) const;

@@ -453,6 +453,56 @@ TEST_CASE(proxy_socket_requests_of_a_container_go_by_its_settings_as_they_are)
     EXPECT_EQ(process_of(*instance), pid);
 }
 
+TEST_CASE(proxy_socket_requests_of_ordinary_and_private_sessions_go_by_the_same_settings)
+{
+    ProxiedBrowser browser;
+    auto& application = *browser.application;
+    application.set_container_settings("work"_string, { .proxy_credentials = HTTP::ProxyCredentials { "work", "01ab" } });
+
+    auto private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto container = WebView::Application::session_for_container("work"_string);
+    Vector<NonnullRefPtr<WebView::RequestServerInstance>> instances;
+    Vector<pid_t> processes;
+    for (auto* session : { &WebView::Application::default_session(), private_session.ptr(), container.ptr() }) {
+        instances.append(TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(*session)));
+        processes.append(process_of(*instances.last()));
+    }
+
+    struct Seen {
+        Vector<ByteString> authorizations;
+        Vector<bool> offers_of_http2;
+        bool operator==(Seen const&) const = default;
+    };
+    // What the proxy and the origin see of one request of each, in this order.
+    auto fetch_with_each = [&] {
+        auto earlier_requests = browser.proxy.seen().size();
+        auto earlier_connections = browser.origin.offers_of_http2().size();
+        for (auto& instance : instances) {
+            wait_until_told(*instance);
+            (void)fetch(*instance, "GET", {}, Connection::Close);
+        }
+        Seen seen;
+        for (auto const& request : browser.proxy.seen().span().slice(earlier_requests))
+            seen.authorizations.append(request.authorization);
+        seen.offers_of_http2.extend(Vector<bool> { browser.origin.offers_of_http2().span().slice(earlier_connections) });
+        return seen;
+    };
+    auto of_browser_at_start = authorization_with(credentials);
+    auto of_browser_later = authorization_with("_main:23cd"sv);
+    auto of_container = authorization_with("work:01ab"sv);
+
+    EXPECT(fetch_with_each() == (Seen { { of_browser_at_start, of_browser_at_start, of_container }, { true, true, true } }));
+    application.set_main_session_settings({ .proxy_credentials = HTTP::ProxyCredentials { "_main", "23cd" } });
+    EXPECT(fetch_with_each() == (Seen { { of_browser_later, of_browser_later, of_container }, { true, true, true } }));
+    application.set_main_session_settings({ .proxy_credentials = HTTP::ProxyCredentials { "_main", "23cd" }, .http2 = false });
+    EXPECT(fetch_with_each() == (Seen { { of_browser_later, of_browser_later, of_container }, { false, false, true } }));
+    application.set_main_session_settings({});
+    EXPECT(fetch_with_each() == (Seen { { of_container }, { true } }));
+
+    for (size_t i = 0; i < instances.size(); ++i)
+        EXPECT_EQ(process_of(*instances[i]), processes[i]);
+}
+
 TEST_CASE(proxy_socket_credentials_have_to_be_whole)
 {
     for (auto malformed : { ""sv, "_main"sv, "_main:"sv }) {

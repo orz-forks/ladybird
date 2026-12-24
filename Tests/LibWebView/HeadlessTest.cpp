@@ -16,6 +16,7 @@
 #include <LibFileSystem/FileSystem.h>
 #include <LibGamepad/SDLGamepadSource.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibWebView/BrowsingSession.h>
 #include <LibWebView/GamepadManager.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Utilities.h>
@@ -32,13 +33,36 @@ Web::HTML::CrossProcessId next_renderer_allocated_id(WebView::WebContentClient c
     return { .namespace_id = *client.cross_process_id_namespace(), .local_id = s_next_local_id++ };
 }
 
-NonnullOwnPtr<WebView::HeadlessWebView> create_view()
+static Core::AnonymousBuffer const& default_theme()
 {
     static auto theme = [] {
         auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
         return MUST(Gfx::load_system_theme(theme_path.string()));
     }();
-    return WebView::HeadlessWebView::create(theme, { 800, 600 });
+    return theme;
+}
+
+NonnullOwnPtr<WebView::HeadlessWebView> create_view()
+{
+    return WebView::HeadlessWebView::create(default_theme(), { 800, 600 });
+}
+
+namespace {
+
+class ViewInSession final : public WebView::HeadlessWebView {
+public:
+    explicit ViewInSession(WebView::BrowsingSession& session)
+        : WebView::HeadlessWebView(default_theme(), { 800, 600 }, NonnullRefPtr { session })
+    {
+        MUST(initialize_tab(Web::HTML::VisibilityState::Visible));
+    }
+};
+
+}
+
+NonnullOwnPtr<WebView::HeadlessWebView> create_view_in_session(WebView::BrowsingSession& session)
+{
+    return make<ViewInSession>(session);
 }
 
 bool spin_until(Function<bool()> condition, AK::Duration timeout)
