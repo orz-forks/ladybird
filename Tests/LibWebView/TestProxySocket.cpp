@@ -19,6 +19,8 @@
 #include <LibFileSystem/FileSystem.h>
 #include <LibHTTP/HeaderList.h>
 #include <LibIPC/Connection.h>
+#include <LibIPC/ThreadSafeMessagePoster.h>
+#include <LibIPC/Transport.h>
 #include <LibRequests/NetworkError.h>
 #include <LibRequests/Request.h>
 #include <LibRequests/RequestClient.h>
@@ -29,6 +31,7 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebView/HelperProcess.h>
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/RequestServerManager.h>
@@ -182,6 +185,24 @@ HashTable<u64> ip_socket_inodes()
     return inodes;
 }
 
+// The first message that arrives over a transport from now on, for the endpoint given.
+template<typename Endpoint>
+NonnullOwnPtr<IPC::Message> receive(IPC::Transport& transport)
+{
+    // NB: This wakes the event loop for a message, which the condition below takes.
+    transport.set_up_read_hook([] { });
+
+    OwnPtr<IPC::Message> received;
+    VERIFY(Test::spin_until([&] {
+        (void)transport.read_as_many_messages_as_possible_without_blocking([&](IPC::Transport::Message&& message) {
+            if (!received)
+                received = MUST(Endpoint::decode_message(message.bytes.bytes(), message.attachments));
+        });
+        return received != nullptr;
+    }));
+    return received.release_nonnull();
+}
+
 bool has_ip_socket(pid_t pid)
 {
     // NB: The sockets of the process come first, so that the tables have each of them that it still holds.
@@ -257,6 +278,44 @@ TEST_CASE(proxy_socket_without_credentials_reaches_nothing)
     auto instance = TRY_OR_FAIL(manager.browser_instance(WebView::Application::default_session()));
     expect_answer_of_origin(fetch(*instance, "GET", {}, Connection::KeepAlive));
     EXPECT_EQ(browser.proxy.seen().size(), 1u);
+}
+
+// A RequestServer that was broken into may ask for lookups all the same.
+TEST_CASE(proxy_socket_has_the_browser_look_nothing_up)
+{
+    ProxiedBrowser browser;
+    auto instance = TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(WebView::Application::default_session()));
+
+    auto pair = MUST(IPC::Transport::create_paired());
+    auto request_server = MUST(pair.remote_handle.create_transport());
+    auto poster = IPC::ThreadSafeMessagePoster::create(*pair.local);
+    // NB: The system resolver answers for an address without asking anyone.
+    auto request = make<Messages::RequestServerControlClient::ResolveHostWithSystemResolver>("127.0.0.1", false);
+    request->set_request_id(1);
+    request->set_reply_poster(poster);
+    IPC::Stub& stub = instance->control_client();
+    MUST(stub.handle(move(request)));
+
+    using Response = Messages::RequestServerControlClient::ResolveHostWithSystemResolverResponse;
+    auto response = receive<RequestServerControlClientEndpoint>(*request_server);
+    EXPECT_EQ(response->message_id(), Response::static_message_id());
+    if (response->message_id() == Response::static_message_id())
+        EXPECT(!static_cast<Response const&>(*response).addresses().has_value());
+    poster->detach_from_transport();
+}
+
+TEST_CASE(proxy_socket_keeps_the_dns_settings_in_the_browser)
+{
+    ProxiedBrowser browser;
+
+    auto pair = MUST(IPC::Transport::create_paired());
+    auto client = make_ref_counted<Requests::RequestControlClient>(move(pair.local));
+    auto request_server = MUST(pair.remote_handle.create_transport());
+    WebView::apply_dns_settings(*client);
+    WebView::apply_session_network_settings(*client, WebView::Application::default_session());
+
+    auto message = receive<RequestServerControlEndpoint>(*request_server);
+    EXPECT_EQ(message->message_name(), "RequestServerControl::SetProxyCredentials"sv);
 }
 
 TEST_CASE(proxy_socket_carries_http3)

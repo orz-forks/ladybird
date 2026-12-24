@@ -7,9 +7,11 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/System.h>
 #include <LibIPC/File.h>
+#include <LibIPC/Message.h>
 #include <LibIPC/Transport.h>
 #include <LibRequests/Request.h>
 #include <LibRequests/RequestClient.h>
+#include <LibRequests/RequestControlClient.h>
 #include <LibTest/TestCase.h>
 #include <LibThreading/Thread.h>
 #include <LibURL/Parser.h>
@@ -249,4 +251,38 @@ TEST_CASE(a_buffered_request_finishes_once_its_body_is_read_while_its_pipe_stays
 
     event_loop.spin_until([&] { return finished; });
     EXPECT_EQ(received_body, "body"sv);
+}
+
+TEST_CASE(a_refused_system_lookup_is_answered_with_nothing)
+{
+    Core::EventLoop event_loop;
+
+    auto pair = MUST(IPC::Transport::create_paired());
+    auto client = make_ref_counted<Requests::RequestControlClient>(move(pair.local));
+    auto request_server = MUST(pair.remote_handle.create_transport());
+    // NB: This wakes the event loop for what the client answers, which spin_until() takes.
+    request_server->set_up_read_hook([] { });
+
+    using Response = Messages::RequestServerControlClient::ResolveHostWithSystemResolverResponse;
+    auto look_up = [&] {
+        // NB: The system resolver answers for an address without asking anyone.
+        auto request = MUST(Messages::RequestServerControlClient::ResolveHostWithSystemResolver::static_encode("127.0.0.1"sv, false));
+        request.set_request_id(1);
+        MUST(request.transfer_message(*request_server));
+
+        OwnPtr<IPC::Message> response;
+        event_loop.spin_until([&] {
+            (void)request_server->read_as_many_messages_as_possible_without_blocking([&](IPC::Transport::Message&& message) {
+                response = MUST(RequestServerControlClientEndpoint::decode_message(message.bytes.bytes(), message.attachments));
+            });
+            return response != nullptr;
+        });
+        VERIFY(response->message_id() == Response::static_message_id());
+        return static_cast<Response&>(*response).take_addresses();
+    };
+
+    EXPECT_EQ(look_up(), (Vector<ByteString> { "127.0.0.1" }));
+
+    client->refuse_system_name_lookups();
+    EXPECT(!look_up().has_value());
 }

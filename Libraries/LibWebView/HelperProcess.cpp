@@ -670,6 +670,10 @@ ErrorOr<NonnullRefPtr<WebView::CompositorClient>> launch_compositor_process(Byte
 
 void apply_dns_settings(Requests::RequestControlClient& client)
 {
+    // NB: The RequestServer looks nothing up with a proxy socket, so it need not know whom the user would have it ask.
+    if (Application::uses_proxy_socket())
+        return;
+
     Vector<ByteString> exceptions;
     for (auto const& domain : Application::settings().dns_exceptions())
         exceptions.append(domain.to_byte_string());
@@ -791,6 +795,11 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
         client = move(new_client);
         return move(process);
     }));
+
+    // NB: The RequestServer asks for no lookups with a proxy socket. One that was broken into could still have its names
+    //     looked up here, as its sandbox does not end what the Browser does for it.
+    if (Application::uses_proxy_socket())
+        client->refuse_system_name_lookups();
 
     if (site.has_value())
         client->async_set_top_level_site(*site);

@@ -148,6 +148,9 @@ static constexpr auto SYSTEM_LOOKUP_DEADLINE = AK::Duration::from_seconds(15);
 
 void RequestControlClient::resolve_host_with_system_resolver(ByteString host, bool ipv6, IPC::Reply<Optional<Vector<ByteString>>, Optional<ByteString>> reply)
 {
+    if (m_refuses_system_name_lookups)
+        return reply({}, {});
+
     auto queued_at = MonotonicTime::now();
     Threading::ThreadPool::for_name_resolution().submit([reply = move(reply), host = move(host), ipv6, queued_at] {
         // A lookup that waited in the queue past the deadline has no one left to answer, so it isn't made, and

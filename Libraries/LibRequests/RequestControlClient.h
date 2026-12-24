@@ -45,6 +45,9 @@ public:
     // Resolves with the preferred way to ask the DNS server at the host, see detect_dns_server() of the endpoint.
     NonnullRefPtr<Core::Promise<ByteString>> detect_dns_server(ByteString host, u16 port);
 
+    // From now on, answers every lookup that RequestServer asks for with a failure, without making it.
+    void refuse_system_name_lookups() { m_refuses_system_name_lookups = true; }
+
     struct Authorization {
         ByteString value;
         u64 entry_id { 0 };
@@ -100,6 +103,8 @@ private:
     virtual void reject_authentication_entry(int client_id, URL::URL url, Optional<HTTP::Cookie::PartitionContext> partition_context, ByteString realm, u64 entry_id) override;
     virtual void disk_cache_size_changed(u64 size) override;
     virtual void resolve_host_with_system_resolver(ByteString host, bool ipv6, IPC::Reply<Optional<Vector<ByteString>>, Optional<ByteString>> reply) override;
+
+    bool m_refuses_system_name_lookups { false };
 };
 
 }
