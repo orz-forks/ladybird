@@ -261,6 +261,10 @@ JsonObject SettingsUI::serialize_settings() const
 
     settings.set("defaultNewTabPageURL"sv, Settings::default_new_tab_page_url().serialize());
     settings.set("saveFailed"sv, Application::settings().last_save_failed());
+    // NB: With a proxy socket, neither the languages nor the DNS server set here are used. The sessions have languages of
+    //     their own, and the proxy looks names up.
+    if (Application::uses_proxy_socket())
+        settings.set("setByParasol"sv, true);
 
     switch (Application::the().default_browser().status()) {
     case DefaultBrowserStatus::Unknown:

@@ -17,7 +17,7 @@ function syncDialogs() {
 
     if (active) {
         active.onOpen?.();
-        if (!active.dialog.open) {
+        if (!active.dialog.open && location.hash.slice(1) === activeHash) {
             active.dialog.showModal();
         }
     }

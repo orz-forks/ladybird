@@ -1,4 +1,5 @@
 const customDnsSettings = document.querySelector("#custom-dns-settings");
+const dnsSettingsContainer = document.querySelector("#dns-settings-container");
 const dnsForciblyEnabled = document.querySelector("#dns-forcibly-enabled");
 const dnsProxyNote = document.querySelector("#dns-proxy-note");
 
@@ -20,6 +21,9 @@ const DNS_DEFAULT_PATH = "/dns-query";
 const DNS_DETECTION_TIMEOUT_MS = 30000;
 
 let DNS_SETTINGS = {};
+
+// Whether parasol looks names up for every tab, and these settings are not used.
+let setByParasol = false;
 
 // Track the previous type so switching transports preserves custom ports.
 let dnsTypeOfPort = "udp";
@@ -128,6 +132,7 @@ function showDnsFieldsOfType() {
 }
 
 function loadSettings(settings) {
+    setByParasol ||= !!settings.setByParasol;
     if (!Object.hasOwn(settings, "dnsSettings")) {
         return;
     }
@@ -137,6 +142,15 @@ function loadSettings(settings) {
 }
 
 function loadDnsSettings() {
+    if (setByParasol) {
+        dnsSettingsContainer.classList.add("hidden");
+        customDnsSettings.classList.add("hidden");
+        dnsProxyNote.textContent =
+            "Set in parasol, DNS servers and hosts included: choose Manage Containers… in the tab bar's menu.";
+        dnsProxyNote.classList.remove("hidden");
+        return;
+    }
+
     // Keep what is being detected in the field until detection settles.
     if (!pendingDnsDetection) {
         dnsUpstream.value = DNS_SETTINGS.mode || "system";

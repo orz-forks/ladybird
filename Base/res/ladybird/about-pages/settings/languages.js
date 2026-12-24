@@ -2,6 +2,7 @@ import { registerDialogDeepLink } from "./dialog-deep-link.js";
 
 const languagesAdd = document.querySelector("#languages-add");
 const languagesClose = document.querySelector("#languages-close");
+const languagesDescription = document.querySelector("#languages-description");
 const languagesDialog = document.querySelector("#languages-dialog");
 const languagesList = document.querySelector("#languages-list");
 const languagesSelect = document.querySelector("#languages-select");
@@ -9,7 +10,18 @@ const languagesSettings = document.querySelector("#languages-settings");
 
 let LANGUAGES = [];
 
+// Whether parasol sets the languages of every tab, and those of these settings are not used.
+let setByParasol = false;
+
 function loadSettings(settings) {
+    if (settings.setByParasol) {
+        setByParasol = true;
+        languagesSettings.classList.add("hidden");
+        languagesDescription.textContent =
+            "Set in parasol, for tabs without a container and for each container: choose Manage Containers… in the tab bar's menu.";
+        languagesDialog.close();
+    }
+
     if (!Object.hasOwn(settings, "languages")) {
         return;
     }
@@ -51,6 +63,12 @@ function loadLanguages() {
 }
 
 function showLanguages() {
+    if (setByParasol) {
+        // Without its hash, the dialog stays closed.
+        history.replaceState(null, "", "#browsing");
+        return;
+    }
+
     languagesList.innerHTML = "";
 
     LANGUAGES.forEach((language, index) => {

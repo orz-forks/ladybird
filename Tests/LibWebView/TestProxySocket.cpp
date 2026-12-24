@@ -11,6 +11,7 @@
 #include <AK/Atomic.h>
 #include <AK/Base64.h>
 #include <AK/HashTable.h>
+#include <AK/JsonValue.h>
 #include <AK/MutexProtected.h>
 #include <AK/OwnPtr.h>
 #include <AK/ScopeGuard.h>
@@ -704,6 +705,69 @@ TEST_CASE(proxy_socket_or_not_decides_whether_saved_languages_count)
         EXPECT_EQ(WebView::Application::default_session().preferred_languages(), expected_languages);
         EXPECT_EQ(WebView::Application::session_for_container("work"_string)->preferred_languages(), expected_languages);
         EXPECT_EQ(Web::current_loader_config()->config.preferred_languages, expected_languages);
+    }
+}
+
+// What about:settings shows of the languages and the DNS server, which are not used with a proxy socket.
+TEST_CASE(proxy_socket_or_not_decides_where_languages_and_dns_are_set)
+{
+    // NB: Only one tab of the page shows, so what each element would do in it is asked.
+    static constexpr auto sections = R"js((() => {
+        const has_place = selector => getComputedStyle(document.querySelector(selector)).display !== "none";
+        const text_of = selector => document.querySelector(selector).textContent.trim().split(":")[0];
+        return [
+            has_place("#languages-settings"), text_of("#languages-description"),
+            has_place("#dns-settings-container"), has_place("#custom-dns-settings"), has_place("#dns-proxy-note") && text_of("#dns-proxy-note"),
+        ].join("|");
+    })())js"sv;
+    static constexpr auto dialog = R"js(`${document.querySelector("#languages-dialog").open} ${location.hash}`)js"sv;
+
+    for (auto has_proxy_socket : { false, true }) {
+        Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+        Vector<StringView> arguments;
+        if (has_proxy_socket)
+            arguments.append("--proxy-socket=/nonexistent/proxy.sock"sv);
+        auto application = TRY_OR_FAIL(environment.create_application(arguments));
+        WebView::Application::settings().set_dns_settings(WebView::DNSOverUDP { "127.0.0.1", 1, false });
+
+        auto view = Test::create_view();
+        auto evaluate = [&](StringView source) {
+            static u64 s_request_id = 0;
+            Optional<ByteString> answer;
+            view->on_evaluate_javascript_result = [&](u64 id, Optional<JsonValue> const& value, Optional<String> const& error, u8) {
+                if (id == s_request_id)
+                    answer = value.has_value() && value->is_string() ? value->as_string().to_byte_string() : ByteString::formatted("{}", error);
+            };
+            view->evaluate_javascript(++s_request_id, MUST(String::from_utf8(source)));
+            EXPECT(Test::spin_until([&] { return answer.has_value(); }));
+            view->on_evaluate_javascript_result = nullptr;
+            return answer.value_or({});
+        };
+        // The page gets the settings some time after it has loaded, and moves on by itself then.
+        auto expect_soon = [&](StringView source, StringView expected) {
+            for (int attempt = 0; attempt < 250 && evaluate(source) != expected; ++attempt)
+                wait_for(AK::Duration::from_milliseconds(20));
+            EXPECT_EQ(evaluate(source), expected);
+        };
+        auto expected_sections = has_proxy_socket
+            ? "false|Set in parasol, for tabs without a container and for each container|false|false|Set in parasol, DNS servers and hosts included"sv
+            : "true|Languages that websites are asked to use, in order of preference.|true|true|false"sv;
+        auto expected_dialog = has_proxy_socket ? "false #browsing"sv : "true #editLanguages"sv;
+
+        view->load_from_browser_ui(URL::Parser::basic_parse("about:settings#editLanguages"sv).release_value());
+        expect_soon(sections, expected_sections);
+        expect_soon(dialog, expected_dialog);
+
+        // From here on the page only hears of what changes.
+        WebView::Application::settings().set_dns_settings(WebView::DNSOverUDP { "127.0.0.1", 2, false });
+        WebView::Application::settings().set_languages({ "fr"_string });
+        view->run_javascript(R"js(document.querySelector("#languages-dialog").close();)js"_string);
+        expect_soon(dialog, "false #browsing"sv);
+        view->run_javascript(R"js(location.hash = "editLanguages";)js"_string);
+        expect_soon(dialog, expected_dialog);
+        wait_for(AK::Duration::from_milliseconds(200));
+        expect_soon(dialog, expected_dialog);
+        expect_soon(sections, expected_sections);
     }
 }
 
