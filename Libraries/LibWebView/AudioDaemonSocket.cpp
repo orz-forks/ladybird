@@ -7,8 +7,11 @@
 #include <LibWebView/AudioDaemonSocket.h>
 
 #if defined(HAVE_PULSEAUDIO)
+#    include <AK/CharacterTypes.h>
 #    include <AK/ScopeGuard.h>
+#    include <AK/StringBuilder.h>
 #    include <AK/Time.h>
+#    include <LibCore/Environment.h>
 #    include <pulse/pulseaudio.h>
 #    include <string.h>
 #endif
@@ -40,6 +43,21 @@ Optional<ByteString> unix_path_from_server_string(StringView server)
 
 ErrorOr<ByteString> audio_daemon_socket_path()
 {
+    // The library connects to the first server of those in PULSE_SERVER that answers, if necessary over the network. The
+    // helper could not reach such a server, so there is no use in looking its name up and connecting to it.
+    // NB: One that PulseAudio's configuration file names is still connected to, as the library does not say what is in it.
+    Optional<ByteString> servers;
+    if (auto configured_servers = Core::Environment::get("PULSE_SERVER"sv); configured_servers.has_value()) {
+        StringBuilder unix_servers;
+        for (auto server : configured_servers->split_view_if(is_ascii_space)) {
+            if (unix_path_from_server_string(server).has_value())
+                unix_servers.appendff("{} ", server);
+        }
+        if (unix_servers.is_empty())
+            return Error::from_string_literal("The audio daemon is not reachable over a UNIX socket");
+        servers = unix_servers.to_byte_string();
+    }
+
     auto* main_loop = pa_mainloop_new();
     if (!main_loop)
         return Error::from_string_literal("Unable to create a PulseAudio main loop");
@@ -55,7 +73,7 @@ ErrorOr<ByteString> audio_daemon_socket_path()
 
     // Only the attempt that succeeds says which of the library's candidates is the daemon, so this runs the
     // connection to its end.
-    if (pa_context_connect(context, nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0) {
+    if (pa_context_connect(context, servers.has_value() ? servers->characters() : nullptr, PA_CONTEXT_NOFLAGS, nullptr) < 0) {
         warnln("Unable to look for the audio daemon: {}", pa_strerror(pa_context_errno(context)));
         return Error::from_string_literal("Unable to look for the audio daemon");
     }

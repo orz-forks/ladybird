@@ -7,6 +7,9 @@
 #include <AK/Array.h>
 #include <AK/Vector.h>
 #include <LibCore/Environment.h>
+#include <LibCore/EventLoop.h>
+#include <LibCore/Socket.h>
+#include <LibCore/TCPServer.h>
 #include <LibTest/TestCase.h>
 #include <LibWebView/AudioDaemonSocket.h>
 
@@ -94,6 +97,23 @@ TEST_CASE(a_daemon_that_is_not_there_is_an_error)
     environment.set("PULSE_SERVER"sv, "unix:/tmp/ladybird-audio-not-running"sv);
 
     EXPECT(WebView::audio_daemon_socket_path().is_error());
+}
+
+TEST_CASE(a_daemon_on_the_network_is_not_connected_to)
+{
+    Core::EventLoop event_loop;
+    auto listener = MUST(Core::TCPServer::try_create());
+    MUST(listener->listen({ 127, 0, 0, 1 }, 0));
+    MUST(listener->set_blocking(false));
+    auto server = ByteString::formatted("tcp:127.0.0.1:{}", listener->local_port().value());
+
+    ScopedAudioEnvironment environment;
+    environment.set("PULSE_SERVER"sv, server);
+    EXPECT(WebView::audio_daemon_socket_path().is_error());
+    environment.set("PULSE_SERVER"sv, ByteString::formatted("{} unix:/tmp/ladybird-audio-not-running", server));
+    EXPECT(WebView::audio_daemon_socket_path().is_error());
+
+    EXPECT(listener->accept().is_error());
 }
 
 #endif
