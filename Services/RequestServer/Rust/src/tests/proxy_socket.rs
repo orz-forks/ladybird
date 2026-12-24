@@ -362,3 +362,84 @@ fn without_a_proxy_socket_credentials_change_nothing() {
         assert!(server.request_heads()[0].starts_with("GET / HTTP/1.1\r\n"));
     });
 }
+
+/// Makes a request that extensions listen to, and returns what they are told is the address of the server, first with
+/// the headers of the response, if there is one, and then as the request finishes.
+async fn addresses_told_to_extensions(
+    service: &mut TestService,
+    client: &TestClient,
+    request_id: u64,
+    url: &str,
+) -> Vec<ByteString> {
+    client.post(request_server::messages::StartRequest {
+        web_request_type: ByteString(b"xmlhttprequest".to_vec()),
+        ..request(request_id, url)
+    });
+    let mut addresses = Vec::new();
+    loop {
+        let (message, to) = service.wait_for_request(|message, to| Some((message, to))).await;
+        match message {
+            request_server_control_client::Message::WebRequestHeadersReceived(received) => {
+                addresses.push(received.ip);
+                libipc_rust::Reply::new(to).send(
+                    request_server_control_client::messages::WebRequestHeadersReceivedResponse {
+                        decision: Default::default(),
+                    },
+                );
+            }
+            request_server_control_client::Message::WebRequestFinished(finished) => {
+                addresses.push(finished.ip);
+                return addresses;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Has extensions listen to the headers of responses and to the end of requests.
+async fn intercept_web_requests(service: &mut TestService) {
+    service
+        .set_web_request_interception(request_server_control::messages::SetWebRequestInterception {
+            before_request: false,
+            before_send_headers: false,
+            headers_received: true,
+            finished: true,
+            request_body_url_patterns: Vec::new(),
+            observed_url_patterns: Vec::new(),
+        })
+        .await;
+}
+
+#[test]
+fn extensions_see_no_peer_address() {
+    let proxy = FakeProxy::start();
+    run_test(proxy.options(), async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        intercept_web_requests(&mut service).await;
+        let server = TestHttpServer::start(RESPONSE).await;
+        proxy.route("origin.example:80", server.port());
+
+        let client = connect_client(&mut service).await;
+        let nothing = ByteString::default();
+        // NB: What libcurl believes to be the address of the proxy is one that nothing has.
+        assert_eq!(
+            addresses_told_to_extensions(&mut service, &client, 1, "http://origin.example/").await,
+            [nothing.clone(), nothing.clone()]
+        );
+        assert_eq!(
+            addresses_told_to_extensions(&mut service, &client, 2, "http://unreachable.example/").await,
+            [nothing]
+        );
+    });
+
+    run_test(default_options(), async |mut service| {
+        intercept_web_requests(&mut service).await;
+        let server = TestHttpServer::start(RESPONSE).await;
+        let client = connect_client(&mut service).await;
+        let address = ByteString(b"127.0.0.1".to_vec());
+        assert_eq!(
+            addresses_told_to_extensions(&mut service, &client, 1, &server.url("/")).await,
+            [address.clone(), address]
+        );
+    });
+}

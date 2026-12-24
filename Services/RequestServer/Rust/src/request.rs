@@ -4755,6 +4755,10 @@ impl Request {
     }
 
     fn acquire_peer_ip(&self) -> ByteString {
+        // NB: With a proxy socket, libcurl only knows the address that it was given for the proxy, which nothing has.
+        if self.server.has_proxy_socket() {
+            return ByteString::default();
+        }
         ByteString(
             self.easy
                 .as_ref()
