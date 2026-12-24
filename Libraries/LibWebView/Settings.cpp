@@ -818,21 +818,26 @@ void Settings::apply_changes(JsonObject& settings, JsonObject const& changes)
     });
 }
 
+Vector<String> Settings::languages_for_platform(Vector<String> platform_languages)
+{
+    platform_languages.remove_all_matching([](auto const& language) { return !Unicode::is_locale_available(language); });
+    if (platform_languages.is_empty())
+        return Web::default_preferred_languages();
+
+    // The user's first platform language, then that language alone (en-US, then en).
+    Vector<String> languages { platform_languages.first() };
+    if (auto separator = languages.first().find_byte_offset('-'); separator.has_value()) {
+        auto language = MUST(languages.first().substring_from_byte_offset(0, *separator));
+        if (Unicode::is_locale_available(language))
+            languages.append(move(language));
+    }
+    return languages;
+}
+
 Settings Settings::create(ByteString settings_path, Vector<String> platform_languages)
 {
     Settings settings { move(settings_path) };
-
-    // The user's first platform language, then that language alone (en-US, then en): the list a browser starts with.
-    platform_languages.remove_all_matching([](auto const& language) { return !Unicode::is_locale_available(language); });
-    if (!platform_languages.is_empty()) {
-        Vector<String> languages { platform_languages.first() };
-        if (auto separator = languages.first().find_byte_offset('-'); separator.has_value()) {
-            auto language = MUST(languages.first().substring_from_byte_offset(0, *separator));
-            if (Unicode::is_locale_available(language))
-                languages.append(move(language));
-        }
-        settings.m_languages = move(languages);
-    }
+    settings.m_languages = languages_for_platform(move(platform_languages));
 
     auto settings_json = read_json_file(settings.m_settings_path);
     if (settings_json.is_error()) {

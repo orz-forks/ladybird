@@ -22,9 +22,9 @@
 #include <AK/Weakable.h>
 #include <LibRequests/CertificateError.h>
 #include <LibWebView/AuthenticationStore.h>
-#include <LibWebView/ContainerSettings.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/SessionSettings.h>
 
 namespace Web::Fetch::Engine {
 
@@ -48,7 +48,7 @@ class WEBVIEW_API BrowsingSession
 public:
     static NonnullRefPtr<BrowsingSession> create(IsPrivate);
     // NB: The application fills in what the container keeps its site data in.
-    static NonnullRefPtr<BrowsingSession> create_for_container(String container, ContainerSettings);
+    static NonnullRefPtr<BrowsingSession> create_for_container(String container, SessionSettings);
     ~BrowsingSession();
 
     // A container's session is not private: its history, downloads and crash reports are kept as those of the
@@ -65,22 +65,25 @@ public:
 
     // The container whose site data the session holds, if any.
     Optional<String> const& container() const { return m_container; }
-    // The container's settings as they are now, which the application updates while the session lives.
-    ContainerSettings const& container_settings() const { return m_container_settings; }
-    void set_container_settings(Badge<Application>, ContainerSettings settings) { m_container_settings = move(settings); }
+    // The settings of the session as they are now: its container's, or else those of the ordinary session, which the
+    // application updates while the session lives.
+    // NB: A container takes nothing from the ordinary session. The proxy on the proxy socket would take one that went by
+    //     the credentials of the ordinary session for that session.
+    SessionSettings const& settings() const;
+    void set_container_settings(Badge<Application>, SessionSettings settings) { m_container_settings = move(settings); }
     // Whether the container was temporary when the session began, so that it keeps nothing on disk. A change to the
     // container's settings only applies to its next session.
     bool is_temporary_container() const { return m_is_temporary_container; }
 
-    // What the session uses: its container's, or else the browser's.
+    // What the session uses: what its settings say, or else the browser's.
     HTTP::ProxyConfiguration const& proxy_configuration() const;
     // Nothing: requests of the session fail when there is a proxy socket.
-    Optional<HTTP::ProxyCredentials> proxy_credentials() const;
-    bool http2_enabled() const { return true; }
+    Optional<HTTP::ProxyCredentials> const& proxy_credentials() const { return settings().proxy_credentials; }
+    bool http2_enabled() const { return settings().http2; }
     Vector<String> const& preferred_languages() const;
     Optional<StringView> time_zone() const;
     // A container with a proxy of its own leaves the browser's proxy auto-config script to the others.
-    bool uses_browser_proxy_autoconfig() const { return !m_container_settings.proxy.has_value(); }
+    bool uses_browser_proxy_autoconfig() const { return !settings().proxy.has_value(); }
     // Names the cache directories of the container's sites, besides the key of the ordinary session's. Empty for a
     // session that keeps no disk cache of its own.
     ByteBuffer container_cache_key;
@@ -130,7 +133,7 @@ private:
     u64 m_id { 0 };
     IsPrivate m_is_private { IsPrivate::No };
     Optional<String> m_container;
-    ContainerSettings m_container_settings;
+    SessionSettings m_container_settings;
     bool m_is_temporary_container { false };
 };
 

@@ -6,7 +6,7 @@
 
 #include <AK/AllOf.h>
 #include <AK/CharacterTypes.h>
-#include <LibWebView/ContainerSettings.h>
+#include <LibWebView/SessionSettings.h>
 
 namespace WebView {
 

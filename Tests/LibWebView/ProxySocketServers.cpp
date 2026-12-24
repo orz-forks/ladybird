@@ -362,6 +362,15 @@ static SSL_CTX* create_origin_tls_context()
     return context;
 }
 
+static int note_offer_of_http2(SSL*, unsigned char const**, unsigned char*, unsigned char const* offered, unsigned int offered_length, void* offers_of_http2)
+{
+    // https://www.rfc-editor.org/rfc/rfc7301#section-3.1
+    // The names of the protocols, each after its length.
+    auto offers_http2 = StringView { offered, offered_length }.contains("\x02h2"sv);
+    static_cast<MutexProtected<Vector<bool>>*>(offers_of_http2)->with_locked([&](auto& offers) { offers.append(offers_http2); });
+    return SSL_TLSEXT_ERR_NOACK;
+}
+
 static int make_closed_port_socket()
 {
     auto closed_port_socket = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
@@ -375,6 +384,8 @@ static int make_closed_port_socket()
 TestOrigin::TestOrigin(ServesHttp3 serves_http3)
     : m_tls_context(create_origin_tls_context())
 {
+    SSL_CTX_set_alpn_select_cb(m_tls_context, note_offer_of_http2, &m_offers_of_http2);
+
     if (serves_http3 == ServesHttp3::Yes) {
         m_http3_server = make<Http3Server>(origin_certificate_pem, origin_key_pem);
         m_udp_port = m_http3_server->port();
@@ -406,6 +417,11 @@ TestOrigin::~TestOrigin()
 Vector<ByteString> TestOrigin::tcp_requests()
 {
     return m_tcp_requests.with_locked([](auto const& requests) { return requests; });
+}
+
+Vector<bool> TestOrigin::offers_of_http2()
+{
+    return m_offers_of_http2.with_locked([](auto const& offers) { return offers; });
 }
 
 StringView TestOrigin::ca_certificate()

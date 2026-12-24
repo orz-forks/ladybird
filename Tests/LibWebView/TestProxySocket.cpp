@@ -13,12 +13,15 @@
 #include <AK/OwnPtr.h>
 #include <AK/Utf16String.h>
 #include <LibCore/DirIterator.h>
+#include <LibCore/Directory.h>
 #include <LibCore/Environment.h>
 #include <LibCore/File.h>
 #include <LibCore/System.h>
 #include <LibCore/Timer.h>
+#include <LibFetch/Loader/LoaderConfig.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibHTTP/HeaderList.h>
+#include <LibHTTP/Proxy.h>
 #include <LibIPC/Connection.h>
 #include <LibIPC/ThreadSafeMessagePoster.h>
 #include <LibIPC/Transport.h>
@@ -36,6 +39,8 @@
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/RequestServerManager.h>
+#include <LibWebView/SessionSettings.h>
+#include <LibWebView/Settings.h>
 #include <unistd.h>
 
 // With a proxy socket, every request goes through it, and the RequestServer reaches nothing else.
@@ -89,6 +94,24 @@ struct DirectBrowser {
     Test::TestOrigin origin;
     ByteString certificate_argument;
     OwnPtr<Test::HeadlessApplication> application;
+};
+
+// A browser on a German system. The languages of the system do not count in test mode, so it is in none.
+class GermanApplication final : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(GermanApplication)
+
+public:
+    explicit GermanApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions&) override
+    {
+        browser_options.headless_mode = WebView::HeadlessMode::Test;
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
+    }
+    virtual Vector<String> platform_preferred_languages() const override { return { "de-DE"_string }; }
 };
 
 enum class Connection {
@@ -217,6 +240,19 @@ void run_with_http3_connection(Callback test)
 void wait_for(AK::Duration duration)
 {
     (void)Test::spin_until([] { return false; }, duration);
+}
+
+// Has the RequestServer take in all that the browser has told it. Requests reach it another way, and may be faster.
+void wait_until_told(WebView::RequestServerInstance& instance)
+{
+    // NB: It answers this one without doing anything, as there is no such request.
+    auto answer = instance.control_client().designate_request_adopter({}, 0);
+    EXPECT(Test::spin_until([&] { return answer->is_resolved(); }));
+}
+
+ByteString authorization_with(StringView proxy_credentials)
+{
+    return ByteString::formatted("Basic {}", MUST(encode_base64(proxy_credentials.bytes())));
 }
 
 pid_t process_of(WebView::RequestServerInstance& instance)
@@ -360,7 +396,7 @@ TEST_CASE(proxy_socket_carries_requests_of_a_sandboxed_process)
     outln("Connecting to the proxy socket took {} microseconds on average and {} at most, over {} connections",
         total_microseconds / static_cast<i64>(request_count), largest_microseconds, request_count);
 
-    auto expected_authorization = ByteString::formatted("Basic {}", MUST(encode_base64(credentials.bytes())));
+    auto expected_authorization = authorization_with(credentials);
     auto seen = browser.proxy.seen();
     EXPECT_EQ(seen.size(), 1 + request_count);
     for (auto const& request : seen) {
@@ -385,6 +421,82 @@ TEST_CASE(proxy_socket_without_credentials_reaches_nothing)
     auto instance = TRY_OR_FAIL(manager.browser_instance(WebView::Application::default_session()));
     expect_answer_of_origin(fetch(*instance, "GET", {}, Connection::KeepAlive));
     EXPECT_EQ(browser.proxy.seen().size(), 1u);
+}
+
+// Tabs of a container may be there before the UI has said anything about it, and stay as it says something else.
+TEST_CASE(proxy_socket_requests_of_a_container_go_by_its_settings_as_they_are)
+{
+    ProxiedBrowser browser;
+    auto& application = *browser.application;
+    auto container = WebView::Application::session_for_container("work"_string);
+    auto instance = TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(*container));
+    auto pid = process_of(*instance);
+    auto fetch_with = [&](WebView::SessionSettings settings) {
+        application.set_container_settings("work"_string, move(settings));
+        wait_until_told(*instance);
+        return fetch(*instance, "GET", {}, Connection::Close);
+    };
+    EXPECT(fetch(*instance, "GET", {}, Connection::Close).error == Requests::NetworkError::ProxyFailed);
+
+    HTTP::ProxyCredentials first { "work", "01ab" };
+    expect_answer_of_origin(fetch_with({ .proxy_credentials = first }));
+    expect_answer_of_origin(fetch_with({ .proxy_credentials = first, .http2 = false }));
+    expect_answer_of_origin(fetch_with({ .proxy_credentials = HTTP::ProxyCredentials { "work", "23cd" }, .http2 = false }));
+    expect_answer_of_origin(fetch_with({ .proxy_credentials = first }));
+    EXPECT(fetch_with({}).error == Requests::NetworkError::ProxyFailed);
+
+    Vector<ByteString> authorizations;
+    for (auto const& request : browser.proxy.seen())
+        authorizations.append(request.authorization);
+    EXPECT_EQ(authorizations, (Vector<ByteString> { authorization_with("work:01ab"sv), authorization_with("work:01ab"sv), authorization_with("work:23cd"sv), authorization_with("work:01ab"sv) }));
+    EXPECT_EQ(browser.origin.offers_of_http2(), (Vector<bool> { true, false, false, true }));
+    EXPECT_EQ(process_of(*instance), pid);
+}
+
+TEST_CASE(proxy_socket_credentials_have_to_be_whole)
+{
+    for (auto malformed : { ""sv, "_main"sv, "_main:"sv }) {
+        Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+        MUST(Core::Environment::set(credentials_variable, malformed, Core::Environment::Overwrite::Yes));
+        Array arguments { "--proxy-socket=/nonexistent/proxy.sock"sv };
+        EXPECT(environment.create_application(arguments).is_error());
+        EXPECT(!Core::Environment::has(credentials_variable));
+    }
+}
+
+TEST_CASE(without_a_proxy_socket_credentials_for_one_are_forgotten)
+{
+    Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+    MUST(Core::Environment::set(credentials_variable, credentials, Core::Environment::Overwrite::Yes));
+    auto application = TRY_OR_FAIL(environment.create_application());
+    EXPECT(!Core::Environment::has(credentials_variable));
+    EXPECT(!WebView::Application::default_session().proxy_credentials().has_value());
+}
+
+// The settings file always has a list of languages, which was made of the system's if the user has never set one.
+TEST_CASE(proxy_socket_or_not_decides_whether_saved_languages_count)
+{
+    for (auto has_proxy_socket : { false, true }) {
+        Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+        auto profile_path = ByteString::formatted("{}/profile", environment.directory());
+        auto config_path = ByteString::formatted("{}/config", profile_path);
+        MUST(Core::Directory::create(config_path, Core::Directory::CreateDirectories::Yes));
+        auto settings_file = MUST(Core::File::open(ByteString::formatted("{}/Settings.json", config_path), Core::File::OpenMode::Write));
+        MUST(settings_file->write_until_depleted(R"({ "languages": [ "fr" ] })"sv.bytes()));
+        settings_file->close();
+
+        auto profile_argument = ByteString::formatted("--profile-path={}", profile_path);
+        Vector<StringView> arguments { profile_argument, "--disable-content-blocker"sv };
+        if (has_proxy_socket)
+            arguments.append("--proxy-socket=/nonexistent/proxy.sock"sv);
+        auto application = TRY_OR_FAIL(environment.create_application<GermanApplication>(arguments));
+        EXPECT_EQ(WebView::Application::settings().languages(), (Vector<String> { "fr"_string }));
+
+        auto expected_languages = has_proxy_socket ? Vector<String> { "de-DE"_string, "de"_string } : Vector<String> { "fr"_string };
+        EXPECT_EQ(WebView::Application::default_session().preferred_languages(), expected_languages);
+        EXPECT_EQ(WebView::Application::session_for_container("work"_string)->preferred_languages(), expected_languages);
+        EXPECT_EQ(Web::current_loader_config()->config.preferred_languages, expected_languages);
+    }
 }
 
 // A RequestServer that was broken into may ask for lookups all the same.
@@ -428,11 +540,11 @@ TEST_CASE(proxy_socket_keeps_the_dns_settings_in_the_browser)
 // Only the RequestServer sees which version of HTTP a request uses, so it needs to know whatever the proxy is.
 TEST_CASE(proxy_socket_or_not_the_session_decides_about_http2)
 {
-    auto expect_http2_setting = [] {
+    auto expect_http2_setting = [](WebView::BrowsingSession const& session, bool expected) {
         auto pair = MUST(IPC::Transport::create_paired());
         auto client = make_ref_counted<Requests::RequestControlClient>(move(pair.local));
         auto request_server = MUST(pair.remote_handle.create_transport());
-        WebView::apply_session_network_settings(*client, WebView::Application::default_session());
+        WebView::apply_session_network_settings(*client, session);
 
         using SetHttp2Enabled = Messages::RequestServerControl::SetHttp2Enabled;
         Optional<bool> enabled;
@@ -445,16 +557,21 @@ TEST_CASE(proxy_socket_or_not_the_session_decides_about_http2)
             });
             return enabled.has_value();
         });
-        EXPECT_EQ(enabled, WebView::Application::default_session().http2_enabled());
+        EXPECT_EQ(enabled, expected);
+    };
+    auto expect_http2_settings = [&](WebView::Application& application) {
+        application.set_container_settings("work"_string, { .http2 = false });
+        expect_http2_setting(WebView::Application::default_session(), true);
+        expect_http2_setting(WebView::Application::session_for_container("work"_string), false);
     };
 
     {
         ProxiedBrowser browser;
-        expect_http2_setting();
+        expect_http2_settings(*browser.application);
     }
     {
         DirectBrowser browser { Test::ServesHttp3::No };
-        expect_http2_setting();
+        expect_http2_settings(*browser.application);
     }
 }
 

@@ -79,36 +79,34 @@ NonnullRefPtr<BrowsingSession> BrowsingSession::create(IsPrivate is_private)
     return session;
 }
 
-HTTP::ProxyConfiguration const& BrowsingSession::proxy_configuration() const
+SessionSettings const& BrowsingSession::settings() const
 {
-    if (m_container_settings.proxy.has_value())
-        return *m_container_settings.proxy;
-    return Application::request_server_options().proxy_configuration;
+    return m_container.has_value() ? m_container_settings : Application::main_session_settings();
 }
 
-Optional<HTTP::ProxyCredentials> BrowsingSession::proxy_credentials() const
+HTTP::ProxyConfiguration const& BrowsingSession::proxy_configuration() const
 {
-    // NB: The proxy would take a container that went by these for the ordinary session.
-    if (m_container.has_value())
-        return {};
-    return Application::request_server_options().proxy_credentials;
+    if (auto const& proxy = settings().proxy; proxy.has_value())
+        return *proxy;
+    return Application::request_server_options().proxy_configuration;
 }
 
 Vector<String> const& BrowsingSession::preferred_languages() const
 {
-    if (m_container_settings.preferred_languages.has_value())
-        return *m_container_settings.preferred_languages;
-    return Application::settings().languages();
+    // NB: Pages and requests have at least one language.
+    if (auto const& languages = settings().preferred_languages; !languages.is_empty())
+        return languages;
+    return Application::fallback_languages();
 }
 
 Optional<StringView> BrowsingSession::time_zone() const
 {
-    if (m_container_settings.time_zone.has_value())
-        return m_container_settings.time_zone->bytes_as_string_view();
+    if (auto const& time_zone = settings().time_zone; time_zone.has_value())
+        return time_zone->bytes_as_string_view();
     return Application::web_content_options().default_time_zone;
 }
 
-NonnullRefPtr<BrowsingSession> BrowsingSession::create_for_container(String container, ContainerSettings settings)
+NonnullRefPtr<BrowsingSession> BrowsingSession::create_for_container(String container, SessionSettings settings)
 {
     auto session = adopt_ref(*new BrowsingSession(IsPrivate::No));
     session->m_container = move(container);

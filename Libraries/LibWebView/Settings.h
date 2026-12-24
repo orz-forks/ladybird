@@ -294,6 +294,8 @@ public:
 
     // The platform's languages stand in for the user's list until the settings file carries one.
     static Settings create(ByteString settings_path, Vector<String> platform_languages = {});
+    // The list of languages that a browser starts with on a platform with these. It is never empty.
+    static Vector<String> languages_for_platform(Vector<String> platform_languages);
 
     // Settings that live in another process, and are never read from or written to a file here.
     static Settings create_from_json(JsonValue const&);

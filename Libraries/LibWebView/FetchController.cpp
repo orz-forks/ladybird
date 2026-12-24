@@ -154,14 +154,13 @@ NonnullRefPtr<NetworkLoader> NetworkLoader::create(BrowsingSession& session, Vie
 NonnullRefPtr<Web::LoaderConfigSnapshot const> NetworkLoader::loader_config(BrowsingSession const& session) const
 {
     auto snapshot = Web::current_loader_config();
-    auto const& languages_of_container = session.container_settings().preferred_languages;
-    if (!m_site_compatibility_data_for_testing && !languages_of_container.has_value())
+    auto const& preferred_languages = session.preferred_languages();
+    if (!m_site_compatibility_data_for_testing && preferred_languages == snapshot->config.preferred_languages)
         return snapshot;
     auto config = snapshot->config;
     if (m_site_compatibility_data_for_testing)
         config.site_compatibility = *m_site_compatibility_data_for_testing;
-    if (languages_of_container.has_value())
-        config.preferred_languages = *languages_of_container;
+    config.preferred_languages = preferred_languages;
     return make_ref_counted<Web::LoaderConfigSnapshot>(move(config));
 }
 

@@ -26,7 +26,6 @@ set(SOURCES
     BrowserProcess.cpp
     CompositorClient.cpp
     CompositorPresentationClient.cpp
-    ContainerSettings.cpp
     CookieJar.cpp
     CrashReport.cpp
     CrashReportDiagnostics.cpp
@@ -119,6 +118,7 @@ set(SOURCES
     ServiceWorkerStoredValues.cpp
     SessionHistory.cpp
     SessionHistoryTraversalQueue.cpp
+    SessionSettings.cpp
     Settings.cpp
     SiteCompatibility.cpp
     IndexedDBRegistry.cpp

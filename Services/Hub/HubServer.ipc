@@ -27,13 +27,13 @@
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/WebView/AccessibilityNodeData.h>
 #include <LibWebView/CaptureAuthorizer.h>
-#include <LibWebView/ContainerSettings.h>
 #include <LibWebView/DefaultBrowser.h>
 #include <LibWebView/ExtensionPlaces.h>
 #include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/HistoryVisitTransition.h>
 #include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/SessionHistory.h>
+#include <LibWebView/SessionSettings.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/ViewImplementation.h>
 
@@ -104,11 +104,13 @@ struct WebView::ProcessSnapshot {
 }
 
 [ExistingCpp]
-struct WebView::ContainerSettings {
+struct WebView::SessionSettings {
     bool is_temporary;
-    Optional<HTTP::ProxyConfiguration> proxy;
-    Optional<Vector<String>> preferred_languages;
+    Optional<HTTP::ProxyCredentials> proxy_credentials;
+    Vector<String> preferred_languages;
     Optional<String> time_zone;
+    bool http2;
+    Optional<HTTP::ProxyConfiguration> proxy;
 }
 
 // What it takes to make a view, which the UI asks for when the user opens a tab.
@@ -165,7 +167,7 @@ endpoint HubServer
     crash_compositor_process() =|
     launch_devtools_client() =|
     reset_private_browsing_session() =|
-    set_container_settings(String container, WebView::ContainerSettings settings) =|
+    set_container_settings(String container, WebView::SessionSettings settings) =|
     clear_container_data(String container) =|
     ui_info_changed(Hub::UIInfo info) =|
 

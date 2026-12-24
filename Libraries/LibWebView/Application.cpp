@@ -681,8 +681,6 @@ static ErrorOr<Optional<ByteString>> take_proxy_credentials_from_environment()
 
 ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, RequestServerOptions& request_server_options, WebContentOptions& web_content_options)
 {
-    auto proxy_credentials_text = TRY(take_proxy_credentials_from_environment());
-
     if (!dns_server_port.has_value())
         dns_server_port = use_dns_over_tls ? 853 : 53;
 
@@ -718,7 +716,6 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
     if (profile_output.has_value() && selected_profile_tool != ProfileTool::CPU)
         return Error::from_string_literal("--profile-output requires --profile-tool cpu");
 
-    Optional<HTTP::ProxyCredentials> proxy_credentials;
     if (proxy_socket.has_value()) {
 #if !defined(AK_OS_LINUX)
         // FIXME: Only Linux has a connect broker, and without one a sandboxed RequestServer cannot reach the socket.
@@ -728,11 +725,6 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
         static constexpr size_t socket_address_path_size = 108;
         if (!LexicalPath::is_absolute_path(*proxy_socket) || proxy_socket->length() >= socket_address_path_size)
             return Error::from_string_literal("--proxy-socket must be an absolute path shorter than 108 bytes");
-        if (proxy_credentials_text.has_value()) {
-            proxy_credentials = HTTP::ProxyCredentials::parse(*proxy_credentials_text);
-            if (!proxy_credentials.has_value())
-                return Error::from_string_literal("LADYBIRD_PROXY_CREDENTIALS must be USERNAME:PASSWORD");
-        }
     }
 
     browser_options = {
@@ -794,7 +786,6 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
         .resource_substitution_map_path = resource_substitution_map_path.has_value() ? Optional<ByteString> { *resource_substitution_map_path } : OptionalNone {},
         .proxy_configuration = proxy_socket.has_value() ? HTTP::ProxyConfiguration {} : HTTP::ProxyConfiguration::from_environment(),
         .proxy_socket = proxy_socket.map([](auto path) { return path.to_byte_string(); }),
-        .proxy_credentials = move(proxy_credentials),
         .maximum_site_request_servers = maximum_site_request_servers.value_or(RequestServerOptions {}.maximum_site_request_servers),
     };
 
@@ -819,6 +810,8 @@ ErrorOr<void> BrowserArguments::build_options(BrowserOptions& browser_options, R
 
 ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 {
+    auto proxy_credentials = TRY(take_proxy_credentials_from_environment());
+
     TRY(handle_attached_debugger());
     if (auto result = reload_site_compatibility_data(); result.is_error())
         warnln("\033[31;1mUnable to load site compatibility data:\033[0m {}", result.error());
@@ -835,6 +828,11 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
     m_stats_log = TRY(Core::StatsLog::create(parsed_arguments.stats_log_directory, "ladybird"sv));
 
     TRY(parsed_arguments.build_options(m_browser_options, m_request_server_options, m_web_content_options));
+    if (uses_proxy_socket() && proxy_credentials.has_value()) {
+        m_main_session_settings.proxy_credentials = HTTP::ProxyCredentials::parse(*proxy_credentials);
+        if (!m_main_session_settings.proxy_credentials.has_value())
+            return Error::from_string_literal("LADYBIRD_PROXY_CREDENTIALS must be USERNAME:PASSWORD");
+    }
     m_extension_directories = move(parsed_arguments.extension_directories);
     m_extension_ids_to_forget = move(parsed_arguments.extension_ids_to_forget);
     m_explicit_content_blocker_list_paths = move(parsed_arguments.content_blocker_list_paths);
@@ -878,6 +876,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 
     // Test results must not depend on the languages of the machine running the tests.
     auto platform_languages = m_web_content_options.is_test_mode == IsTestMode::Yes ? Vector<String> {} : platform_preferred_languages();
+    m_system_languages = Settings::languages_for_platform(platform_languages);
 
     m_settings = make<Settings>(Settings::create(LexicalPath::join(profile().paths().config, "Settings.json"sv).string(), move(platform_languages)));
     // A browser that crashed left a report that was recovered before the settings were read.
@@ -968,7 +967,7 @@ ErrorOr<void> Application::initialize(Main::Arguments const& arguments)
 // NB: Extensions are loaded before any tab opens, so that they are there for the first document of every tab.
 void Application::initialize_extensions(ProfileOwnership ownership)
 {
-    auto ui_locale = m_settings->languages().is_empty() ? "en-US"_string : m_settings->languages().first();
+    auto ui_locale = m_default_session->preferred_languages().first();
     auto uuids_path = LexicalPath::join(profile().paths().data, "Extensions"sv, "ExtensionUUIDs.json"sv).string();
     m_extension_registry = make<ExtensionRegistry>(move(uuids_path), ui_locale);
     m_extension_registry->reserve_browser_shortcuts(browser_shortcuts());
@@ -2354,12 +2353,16 @@ void Application::synchronize_site_data()
     for_each_container_session(synchronize);
 }
 
-void Application::set_container_settings(String const& container, ContainerSettings settings)
+// NB: With a proxy socket, whoever embeds the browser keeps the user's settings and gives every session its own. The
+//     languages in the settings file are not the user's then, but may be those that the system had at an earlier start.
+Vector<String> const& Application::fallback_languages()
+{
+    return uses_proxy_socket() ? the().m_system_languages : settings().languages();
+}
+
+void Application::set_container_settings(String const& container, SessionSettings settings)
 {
     VERIFY(is_valid_container_id(container));
-    // NB: Pages and requests have at least one language.
-    if (settings.preferred_languages.has_value() && settings.preferred_languages->is_empty())
-        settings.preferred_languages.clear();
     m_container_settings.set(container, settings);
 
     RefPtr<BrowsingSession> session;
@@ -2370,11 +2373,11 @@ void Application::set_container_settings(String const& container, ContainerSetti
 
     // A live session takes the new settings at once, so that the container's open tabs show them as soon as they
     // load again.
-    auto old_settings = session->container_settings();
+    auto old_settings = session->settings();
     session->set_container_settings({}, move(settings));
-    auto const& new_settings = session->container_settings();
+    auto const& new_settings = session->settings();
 
-    if (old_settings.proxy != new_settings.proxy) {
+    if (old_settings.proxy_credentials != new_settings.proxy_credentials || old_settings.http2 != new_settings.http2 || old_settings.proxy != new_settings.proxy) {
         m_request_server_manager->for_each_instance([&](RequestServerInstance& instance) {
             if (instance.session() == session.ptr())
                 apply_session_network_settings(instance.control_client(), *session);
@@ -4945,7 +4948,7 @@ void Application::update_ui_process_loader_config()
 {
     Web::update_loader_config([&](auto& config) {
         config.user_agent = m_user_agent_string;
-        config.preferred_languages = m_settings->languages();
+        config.preferred_languages = m_default_session->preferred_languages();
         config.enable_global_privacy_control = m_settings->global_privacy_control() == GlobalPrivacyControl::Yes;
         config.network_prediction_enabled = m_network_prediction_enabled;
     });

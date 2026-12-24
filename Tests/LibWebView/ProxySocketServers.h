@@ -53,9 +53,13 @@ public:
     // The method of every request that came over TCP, in the order they came.
     Vector<ByteString> tcp_requests();
 
+    // For each connection over TCP, in the order they came, whether the client would have used HTTP/2 on it.
+    Vector<bool> offers_of_http2();
+
 private:
     SSL_CTX* m_tls_context { nullptr };
     MutexProtected<Vector<ByteString>> m_tcp_requests;
+    MutexProtected<Vector<bool>> m_offers_of_http2;
     OwnPtr<Http3Server> m_http3_server;
     int m_closed_port_socket { -1 };
     u16 m_udp_port { 0 };

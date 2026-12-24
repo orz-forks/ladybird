@@ -358,6 +358,10 @@ public:
     Optional<UnixDateTime> content_blocker_list_last_updated_at(StringView identifier) const;
 
     static BrowsingSession& default_session() { return *the().m_default_session; }
+    // The settings of the ordinary session, which private sessions share.
+    static SessionSettings const& main_session_settings() { return the().m_main_session_settings; }
+    // The languages of a session whose settings name none.
+    static Vector<String> const& fallback_languages();
     // The private session, while a view or a process keeps it.
     static RefPtr<BrowsingSession> private_session_if_open() { return the().m_private_session.strong_ref(); }
 
@@ -368,7 +372,7 @@ public:
     // too. A temporary container's site data goes with its session.
     static NonnullRefPtr<BrowsingSession> session_for_container(String const& container);
     // What the container's sessions begin with from now on.
-    void set_container_settings(String const& container, ContainerSettings);
+    void set_container_settings(String const& container, SessionSettings);
     // Forgets the container's cookies, storage, service workers, HTTP authentication, HSTS policies, site permissions
     // and certificate exceptions, and leaves its disk cache behind.
     void clear_container_data(String const& container);
@@ -1008,7 +1012,10 @@ private:
     WeakPtr<BrowsingSession> m_private_session;
     HashMap<int, WeakPtr<BrowsingSession>> m_request_server_client_sessions;
 
-    HashMap<String, ContainerSettings> m_container_settings;
+    SessionSettings m_main_session_settings;
+    // What the languages of the system come to, see Settings::languages_for_platform().
+    Vector<String> m_system_languages;
+    HashMap<String, SessionSettings> m_container_settings;
     // Each container's session while it lasts.
     HashMap<String, WeakPtr<BrowsingSession>> m_container_sessions;
     ByteString container_directory(StringView container) const;

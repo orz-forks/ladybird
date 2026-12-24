@@ -146,8 +146,6 @@ struct RequestServerOptions {
     HTTP::ProxyConfiguration proxy_configuration;
     // The UNIX socket of the proxy that every connection of the browser goes through.
     Optional<ByteString> proxy_socket;
-    // What the ordinary and the private session name themselves with to that proxy.
-    Optional<HTTP::ProxyCredentials> proxy_credentials;
     // Per-session limit, excluding the RequestServer with no site. Sites beyond the limit share that server;
     // zero makes every process share it.
     size_t maximum_site_request_servers { NumericLimits<size_t>::max() };
