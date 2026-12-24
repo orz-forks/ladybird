@@ -12,7 +12,8 @@ use std::time::Duration;
 use libhttp_rust::cache::CacheMode;
 use libipc_rust::ReplyTo;
 use libipc_rust::wire::ByteString;
-use tokio::net::UdpSocket;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, UdpSocket};
 
 use super::certificate_exceptions::{
     CA_CERTIFICATE, DEVICE_NAME_CERTIFICATE, DEVICE_NAME_KEY, options_trusting, start_server,
@@ -23,6 +24,7 @@ use super::harness::{
     start_request, wire_url,
 };
 use super::network_usage::start_websocket_server;
+use super::tls_server::{ApplicationProtocol, TlsServer};
 use crate::ipc_types::{
     HTTP_CacheMode, HTTP_Cookie_IncludeCredentials, HTTP_Cookie_SameSiteContext, HTTP_Cookie_SameSiteStatus,
     RequestServer_CacheLevel, RequestServer_SiteBinding, Requests_NetworkError, request_client, request_server,
@@ -441,5 +443,219 @@ fn extensions_see_no_peer_address() {
             addresses_told_to_extensions(&mut service, &client, 1, &server.url("/")).await,
             [address.clone(), address]
         );
+    });
+}
+
+/// What the proxy answers when it makes no tunnel.
+fn refusal(status: &str) -> String {
+    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+}
+
+#[test]
+fn proxy_answers_become_network_errors() {
+    let answers = [
+        (refusal("400 Bad Request"), Requests_NetworkError::ProxyFailed),
+        (
+            refusal("407 Proxy Authentication Required"),
+            Requests_NetworkError::ProxyFailed,
+        ),
+        (
+            refusal("407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"proxy\""),
+            Requests_NetworkError::ProxyFailed,
+        ),
+        (refusal("502 Bad Gateway"), Requests_NetworkError::UnableToConnect),
+        (refusal("503 Service Unavailable"), Requests_NetworkError::ProxyFailed),
+        (refusal("504 Gateway Timeout"), Requests_NetworkError::TimeoutReached),
+        (
+            refusal("530 Name Not Found"),
+            Requests_NetworkError::UnableToResolveHost,
+        ),
+    ];
+
+    let proxy = FakeProxy::start();
+    run_test(proxy.options(), async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let mut client = connect_client(&mut service).await;
+        let mut request_id = 0;
+        for (answer, network_error) in answers {
+            for (url, target) in [
+                ("http://origin.example/", "origin.example:80"),
+                ("https://origin.example/", "origin.example:443"),
+            ] {
+                proxy.answer(target, &answer);
+                request_id += 1;
+                assert_eq!(
+                    fetch(&mut client, request_id, url).await,
+                    Some(network_error),
+                    "{answer}"
+                );
+                // NB: Asking again would give the same answer, whatever it is.
+                assert_eq!(proxy.connection_count(), request_id as usize, "{answer}");
+            }
+        }
+    });
+}
+
+#[test]
+fn a_proxy_that_does_not_answer_is_the_proxys_failure() {
+    let proxy = FakeProxy::start();
+    run_test(proxy.options(), async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let mut client = connect_client(&mut service).await;
+        for (index, answer) in ["", "HTTP/1.1 200", "garbage\r\n\r\n"].into_iter().enumerate() {
+            proxy.answer("origin.example:443", answer);
+            assert_eq!(
+                fetch(&mut client, index as u64, "https://origin.example/").await,
+                Some(Requests_NetworkError::ProxyFailed),
+                "{answer:?}"
+            );
+        }
+    });
+
+    // Nothing listens at the path.
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(directory.path().join("p.sock")),
+        ..default_options()
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(
+            fetch(&mut client, 1, "https://origin.example/").await,
+            Some(Requests_NetworkError::ProxyFailed)
+        );
+    });
+}
+
+// What comes after the tunnel is up is between libcurl and the origin.
+#[test]
+fn a_failure_after_the_tunnel_is_up_is_not_the_proxys() {
+    let proxy = FakeProxy::start();
+    run_test(proxy.options(), async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let mut client = connect_client(&mut service).await;
+        proxy.answer("origin.example:443", "HTTP/1.1 200 OK\r\n\r\n");
+        assert_eq!(
+            fetch(&mut client, 1, "https://origin.example/").await,
+            Some(Requests_NetworkError::SSLHandshakeFailed)
+        );
+        proxy.answer("origin.example:80", "HTTP/1.1 200 OK\r\n\r\n");
+        assert_eq!(
+            fetch(&mut client, 2, "http://origin.example/").await,
+            Some(Requests_NetworkError::Unknown)
+        );
+    });
+}
+
+/// A server that answers the first request of a connection well, and the second one with these bytes.
+async fn start_server_that_breaks_its_second_answer(second_answer: &'static [u8]) -> u16 {
+    let listener = TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .expect("a local port to listen on");
+    let port = listener.local_addr().expect("the address of the listener").port();
+    tokio::task::spawn_local(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buffer = [0; 4096];
+            for answer in [
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi".as_slice(),
+                second_answer,
+            ] {
+                // NB: The head of a request without a body arrives in one piece on this machine.
+                if !matches!(socket.read(&mut buffer).await, Ok(1..)) || socket.write_all(answer).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    port
+}
+
+// NB: libcurl knows no answer of the proxy for a request that uses a tunnel again, as when there was none.
+#[test]
+fn a_reused_connection_that_breaks_is_not_the_proxys_failure() {
+    let broken_chunk = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".as_slice();
+    for second_answer in [broken_chunk, b"nonsense\r\n\r\n"] {
+        let proxy = FakeProxy::start();
+        run_test(proxy.options(), async |mut service| {
+            set_credentials(&mut service, CREDENTIALS).await;
+            let port = start_server_that_breaks_its_second_answer(second_answer).await;
+            proxy.route("origin.example:80", port);
+            let mut client = connect_client(&mut service).await;
+            assert_eq!(fetch(&mut client, 1, "http://origin.example/").await, None);
+            assert_eq!(
+                fetch(&mut client, 2, "http://origin.example/").await,
+                Some(Requests_NetworkError::Unknown)
+            );
+            assert_eq!(proxy.connection_count(), 1);
+        });
+    }
+}
+
+#[test]
+fn extensions_see_a_failed_websocket_as_a_proxy_failure() {
+    let proxy = FakeProxy::start();
+    run_test(proxy.options(), async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        intercept_web_requests(&mut service).await;
+        let client = connect_client(&mut service).await;
+        for (websocket_id, status, network_error) in [
+            (1, "503 Service Unavailable", Requests_NetworkError::ProxyFailed),
+            (2, "530 Name Not Found", Requests_NetworkError::UnableToResolveHost),
+        ] {
+            proxy.answer("origin.example:443", refusal(status));
+            client.post(request_server::messages::WebsocketConnect {
+                web_request_type: ByteString(b"websocket".to_vec()),
+                ..websocket(websocket_id, "wss://origin.example/")
+            });
+            let reported = service
+                .wait_for(|message| match message {
+                    request_server_control_client::Message::WebRequestFinished(finished) => Some(finished),
+                    _ => None,
+                })
+                .await;
+            assert_eq!(reported.network_error, Some(network_error));
+        }
+    });
+}
+
+// HTTP/3 is an offer of the origin's, so a proxy that does not take part in it fails no request.
+#[test]
+fn a_refused_udp_tunnel_is_never_shown() {
+    let proxy = FakeProxy::start();
+    let directory = TemporaryDirectory::new("proxy-socket");
+    let options = Options {
+        proxy_socket: Some(proxy.path()),
+        ..options_trusting(Some(CA_CERTIFICATE), &directory)
+    };
+    run_test(options, async |mut service| {
+        set_credentials(&mut service, CREDENTIALS).await;
+        let server = TlsServer::start(
+            DEVICE_NAME_CERTIFICATE,
+            DEVICE_NAME_KEY,
+            ApplicationProtocol::Unnegotiated,
+            |stream| {
+                if stream.read_request_head().is_some() {
+                    stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nAlt-Svc: h3=\":8443\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                }
+            },
+        );
+        proxy.route("device.test:443", server.port());
+        proxy.answer_udp("device.test:8443", refusal("503 Service Unavailable"));
+
+        let mut client = connect_client(&mut service).await;
+        assert_eq!(fetch(&mut client, 1, "https://device.test/").await, None);
+        assert_eq!(fetch(&mut client, 2, "https://device.test/").await, None);
+
+        let asked: Vec<_> = proxy
+            .requests()
+            .into_iter()
+            .map(|request| (request.is_udp, request.target, request.authorization))
+            .collect();
+        let work = authorization("work", "secret");
+        let tcp = (false, "device.test:443".to_owned(), work.clone());
+        assert_eq!(asked, [tcp.clone(), (true, "device.test:8443".to_owned(), work), tcp]);
     });
 }

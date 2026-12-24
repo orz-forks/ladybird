@@ -30,9 +30,7 @@ use crate::ipc_types::{
     Core_AnonymousBuffer, HTTP_Cookie_PartitionContext, HTTP_Cookie_SameSiteContext, HTTP_Header,
     Requests_NetworkError, URL_URL, request_client, request_server_control_client,
 };
-use crate::request::{
-    WebRequestDecision, curl_code_to_network_error, port_or_default, to_wire_cookie, url_without_credentials,
-};
+use crate::request::{WebRequestDecision, port_or_default, to_wire_cookie, transfer_error, url_without_credentials};
 use crate::server::{Server, Transfer};
 use crate::socket::{Socket, WatchedSocket};
 use crate::tls;
@@ -461,10 +459,9 @@ impl WebSocket {
     pub fn connect_finished(&self, result: c_int) {
         let socket = (result == CURLE_OK).then(|| self.upgraded_socket()).flatten();
         let Some(socket) = socket else {
-            let network_error = if result == CURLE_OK {
-                Requests_NetworkError::Unknown
-            } else {
-                curl_code_to_network_error(result)
+            let network_error = match self.easy() {
+                Some(easy) if result != CURLE_OK => transfer_error(&easy, result, self.server.has_proxy_socket()),
+                _ => Requests_NetworkError::Unknown,
             };
             self.report_web_request_finish(Some(network_error), false);
             return self.transport_failed();

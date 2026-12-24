@@ -768,7 +768,7 @@ pub fn build_curl_connect_to_entry(addresses: &[String], host: &str, port: u16, 
     Some(entry)
 }
 
-pub fn curl_code_to_network_error(code: c_int) -> Requests_NetworkError {
+fn curl_code_to_network_error(code: c_int) -> Requests_NetworkError {
     match code {
         CURLE_COULDNT_RESOLVE_PROXY => Requests_NetworkError::UnableToResolveProxy,
         CURLE_COULDNT_RESOLVE_HOST => Requests_NetworkError::UnableToResolveHost,
@@ -782,6 +782,34 @@ pub fn curl_code_to_network_error(code: c_int) -> Requests_NetworkError {
         CURLE_PARTIAL_FILE => Requests_NetworkError::IncompleteContent,
         CURLE_BAD_CONTENT_ENCODING => Requests_NetworkError::InvalidContentEncoding,
         _ => Requests_NetworkError::Unknown,
+    }
+}
+
+/// The error of a transfer that libcurl failed. With a proxy socket, libcurl fails in the same way whatever kept the
+/// proxy from making a tunnel, so the status that the proxy answered with says what it was.
+pub fn transfer_error(easy: &Easy, code: c_int, has_proxy_socket: bool) -> Requests_NetworkError {
+    if !has_proxy_socket {
+        return curl_code_to_network_error(code);
+    }
+    match easy.long_info(CURLINFO_HTTP_CONNECTCODE).unwrap_or(0) {
+        // NB: A transfer through the tunnel of an earlier one has no answer either, and what breaks there is no failure
+        //     of the proxy's. It is one if a connection that was made for the transfer broke before the answer.
+        0 => {
+            let has_new_connection = easy.long_info(CURLINFO_NUM_CONNECTS).unwrap_or(0) > 0;
+            match code {
+                CURLE_COULDNT_CONNECT => Requests_NetworkError::ProxyFailed,
+                CURLE_WEIRD_SERVER_REPLY | CURLE_SEND_ERROR | CURLE_RECV_ERROR if has_new_connection => {
+                    Requests_NetworkError::ProxyFailed
+                }
+                _ => curl_code_to_network_error(code),
+            }
+        }
+        // There is a tunnel, for TCP or for UDP, and the rest is between libcurl and the server.
+        200..=299 | 101 => curl_code_to_network_error(code),
+        502 => Requests_NetworkError::UnableToConnect,
+        504 => Requests_NetworkError::TimeoutReached,
+        530 => Requests_NetworkError::UnableToResolveHost,
+        _ => Requests_NetworkError::ProxyFailed,
     }
 }
 
@@ -4028,7 +4056,11 @@ impl Request {
     /// The error to report for a transfer that libcurl failed. Tells the UI process about a certificate that was
     /// rejected, so that it can offer an exception for it.
     fn network_error_for_failed_transfer(&self, curl_result_code: c_int) -> Requests_NetworkError {
-        let mut network_error = curl_code_to_network_error(curl_result_code);
+        // NB: An imported request has no handle, as another process made the transfer.
+        let mut network_error = match &self.easy {
+            Some(easy) => transfer_error(easy, curl_result_code, self.server.has_proxy_socket()),
+            None => curl_code_to_network_error(curl_result_code),
+        };
 
         if network_error == Requests_NetworkError::SSLVerificationFailed
             && let Some(aia_collector) = &self.aia_collector
