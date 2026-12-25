@@ -524,17 +524,22 @@ static ErrorOr<Core::Handle> proxy_credentials_for_helper(HTTP::ProxyCredentials
     return move(ends[0]);
 }
 
+void end_webrtc_client_process(WebContentClient const& client)
+{
+    Vector<u64> helpers;
+    Application::process_manager().for_each_process([&](Process& process) {
+        if (process.type() == ProcessType::WebRTCClient && process.owner_child_id() == client.child_id())
+            helpers.append(process.child_id());
+    });
+    for (auto child_id : helpers)
+        (void)Application::process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
+}
+
 ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::ChannelEnd<WebRTCClientServerEndpoint> const& helper_end)
 {
     // A renderer only asks again once it has lost its helper, so one that is still around is on its way out. Never let
     // a renderer hold more than one.
-    Vector<u64> previous_helpers;
-    Application::process_manager().for_each_process([&](Process& process) {
-        if (process.type() == ProcessType::WebRTCClient && process.owner_child_id() == client.child_id())
-            previous_helpers.append(process.child_id());
-    });
-    for (auto child_id : previous_helpers)
-        (void)Application::process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
+    end_webrtc_client_process(client);
 
     Vector<ByteString> arguments;
     auto const& session = client.session();

@@ -2401,7 +2401,8 @@ void Application::set_main_session_settings(SessionSettings settings)
     session_settings_changed(old_settings, m_main_session_settings, [](BrowsingSession const& session) { return !session.container().has_value(); });
 }
 
-// NB: Pages show their new languages and time zone at once, and requests use the new network settings from the next one on.
+// NB: Pages show their new languages and time zone at once, and requests use the new network settings from the next one
+//     on. A new login for the proxy socket ends the calls of the session.
 void Application::session_settings_changed(SessionSettings const& old_settings, SessionSettings const& new_settings, Function<bool(BrowsingSession const&)> const& has_them)
 {
     if (old_settings.proxy_credentials != new_settings.proxy_credentials || old_settings.http2 != new_settings.http2 || old_settings.proxy != new_settings.proxy) {
@@ -2409,6 +2410,16 @@ void Application::session_settings_changed(SessionSettings const& old_settings, 
             // NB: A RequestServer may outlive its session.
             if (auto const* session = instance.session(); session && has_them(*session))
                 apply_session_network_settings(instance.control_client(), *session);
+            return IterationDecision::Continue;
+        });
+    }
+
+    // NB: A WebRTCClient gets the session's login once, as it is launched. One with an old login would go on with it, and
+    //     one without a login would stay without a network for as long as its renderer lives.
+    if (uses_proxy_socket() && old_settings.proxy_credentials != new_settings.proxy_credentials) {
+        WebContentClient::for_each_client([&](WebContentClient& client) {
+            if (has_them(client.session()))
+                end_webrtc_client_process(client);
             return IterationDecision::Continue;
         });
     }

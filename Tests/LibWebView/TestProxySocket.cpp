@@ -531,6 +531,12 @@ public:
         return gathered;
     }
 
+    // Waits until the last connection has ended, along with the process that had it.
+    void expect_end_of_connection()
+    {
+        EXPECT(Test::spin_until([&] { return m_title == "closed"sv && helpers().is_empty(); }));
+    }
+
     // The processes that have the page's connections.
     Vector<pid_t> helpers() const
     {
@@ -1374,6 +1380,71 @@ TEST_CASE(proxy_socket_webrtc_of_a_session_uses_its_login)
         for (auto const& call : calls.span().slice(earlier_calls))
             EXPECT_EQ(ByteString::formatted("{}:{}", call.username, call.password), expected);
     }
+}
+
+// As with requests, a page may be there before the UI has said anything about its session, and stays as it says something
+// else.
+TEST_CASE(proxy_socket_webrtc_goes_by_credentials_as_they_are)
+{
+    ProxiedBrowser browser;
+    auto& application = *browser.application;
+    auto container = WebView::Application::session_for_container("work"_string);
+
+    // Each login that the proxy saw since the last time, once.
+    size_t earlier_calls = 0;
+    auto logins_of_new_calls = [&] {
+        Vector<ByteString> logins;
+        auto calls = browser.proxy.calls();
+        for (auto const& call : calls.span().slice(earlier_calls)) {
+            auto login = ByteString::formatted("{}:{}", call.username, call.password);
+            if (!logins.contains_slow(login))
+                logins.append(move(login));
+        }
+        earlier_calls = calls.size();
+        return logins;
+    };
+
+    CallingPage page_of_main_session { WebView::Application::default_session() };
+    expect_only_a_name(page_of_main_session.gather_candidates());
+    EXPECT_EQ(logins_of_new_calls(), (Vector<ByteString> { credentials }));
+    auto helpers_of_main_session = page_of_main_session.helpers();
+    EXPECT_EQ(helpers_of_main_session.size(), 1u);
+
+    CallingPage page { *container };
+    EXPECT(page.gather_candidates().candidates.is_empty());
+
+    HTTP::ProxyCredentials first { "work", "01ab" };
+    HTTP::ProxyCredentials second { "work", "23cd" };
+    application.set_container_settings("work"_string, { .proxy_credentials = first });
+    page.expect_end_of_connection();
+    expect_only_a_name(page.gather_candidates());
+    EXPECT_EQ(logins_of_new_calls(), (Vector<ByteString> { "work:01ab" }));
+
+    application.set_container_settings("work"_string, { .proxy_credentials = second });
+    page.expect_end_of_connection();
+    expect_only_a_name(page.gather_candidates());
+    EXPECT_EQ(logins_of_new_calls(), (Vector<ByteString> { "work:23cd" }));
+
+    // Nothing else about the session ends a call.
+    auto helpers = page.helpers();
+    application.set_container_settings("work"_string, { .proxy_credentials = second, .preferred_languages = { "de-DE"_string }, .http2 = false });
+    expect_only_a_name(page.gather_candidates());
+    EXPECT_EQ(page.helpers(), helpers);
+    EXPECT_EQ(logins_of_new_calls(), (Vector<ByteString> { "work:23cd" }));
+
+    application.set_container_settings("work"_string, {});
+    page.expect_end_of_connection();
+    EXPECT(page.gather_candidates().candidates.is_empty());
+    EXPECT(logins_of_new_calls().is_empty());
+
+    // All of that was about the container alone, and this is about the others.
+    EXPECT_EQ(page_of_main_session.helpers(), helpers_of_main_session);
+    helpers = page.helpers();
+    application.set_main_session_settings({ .proxy_credentials = HTTP::ProxyCredentials { "_main", "45ef" } });
+    page_of_main_session.expect_end_of_connection();
+    expect_only_a_name(page_of_main_session.gather_candidates());
+    EXPECT_EQ(logins_of_new_calls(), (Vector<ByteString> { "_main:45ef" }));
+    EXPECT_EQ(page.helpers(), helpers);
 }
 
 TEST_CASE(proxy_socket_credentials_that_are_too_long_do_not_stop_the_browser)

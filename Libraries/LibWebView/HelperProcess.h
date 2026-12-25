@@ -93,6 +93,9 @@ WEBVIEW_API ErrorOr<NonnullRefPtr<ImageDecoderControlClient>> launch_image_decod
 // Launches a WebRTCClient that serves the given renderer alone, over the channel whose other end the renderer has, and
 // ends any helper the renderer had before. The helper exits once the renderer's end is gone.
 WEBVIEW_API ErrorOr<void> launch_webrtc_client_process(WebContentClient&, IPC::ChannelEnd<WebRTCClientServerEndpoint> const&);
+// Ends the WebRTCClient of the given renderer if it has one, which closes the peer connections of its pages. The renderer
+// asks for another one when a page next makes a peer connection.
+WEBVIEW_API void end_webrtc_client_process(WebContentClient const&);
 
 struct RequestServerClientConnection {
     IPC::ChannelEnd<RequestClientEndpoint> end;
