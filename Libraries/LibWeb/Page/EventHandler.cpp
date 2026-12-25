@@ -783,6 +783,9 @@ EventResult EventHandler::handle_mousemove(CSSPixelPoint visual_viewport_positio
 
 EventResult EventHandler::handle_mouseup(CSSPixelPoint visual_viewport_position, CSSPixelPoint screen_position, u32 button, u32 buttons, u32 modifiers, Optional<RemoteInputEventTarget>* remote_target)
 {
+    // NB: The move to where the button is released may have been dropped as outdated.
+    record_last_known_mouse_position(visual_viewport_position, screen_position, buttons, modifiers);
+
     auto middle_button_scroll = button == UIEvents::MouseButton::Middle && m_navigable->has_scrolling_work(HTML::ScrollingWork::HasMiddleButtonScroll);
     auto dragged = middle_button_scroll && m_navigable->has_scrolling_work(HTML::ScrollingWork::MiddleButtonScrollLeftDeadZone);
 

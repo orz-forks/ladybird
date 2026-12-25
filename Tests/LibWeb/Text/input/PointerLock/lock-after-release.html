@@ -1,0 +1,29 @@
+<!doctype html>
+<script src="../include.js"></script>
+<style>
+    #target {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100px;
+        height: 100px;
+    }
+</style>
+<div id="target"></div>
+<script>
+    // A page that was busy hears of a press and a release, but not of the moves around them, nor where the compositor saw
+    // the pointer. The lock that it then asks for holds the pointer where the button was released.
+    asyncTest(async done => {
+        const target = document.getElementById("target");
+        target.addEventListener("mousemove", event =>
+            println(`${event.type} at (${event.clientX}, ${event.clientY}) by (${event.movementX}, ${event.movementY})`)
+        );
+        internals.mouseDown(50, 50);
+        internals.mouseUp(60, 40);
+        internals.grantTransientActivation();
+        await target.requestPointerLock();
+        await internals.mouseEventThroughUIProcess("mousemove", 70, 40, { lockedPointerMovement: { x: 10, y: 0 } });
+        document.exitPointerLock();
+        done();
+    });
+</script>

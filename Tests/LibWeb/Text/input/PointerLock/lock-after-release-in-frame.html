@@ -1,0 +1,25 @@
+<!doctype html>
+<script src="../include.js"></script>
+<iframe
+    style="position: absolute; left: 30px; top: 20px; width: 200px; height: 200px; border: 0"
+    srcdoc="<div id=target style='position: absolute; inset: 0'></div>"
+></iframe>
+<script>
+    // As lock-after-release.html, in a frame. Its document hears of the release at a place of its own.
+    asyncTest(async done => {
+        const frame = document.querySelector("iframe");
+        if (frame.contentDocument?.readyState !== "complete" || !frame.contentDocument.getElementById("target"))
+            await new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+        const target = frame.contentDocument.getElementById("target");
+        target.addEventListener("mousemove", event =>
+            println(`${event.type} at (${event.clientX}, ${event.clientY}) by (${event.movementX}, ${event.movementY})`)
+        );
+        internals.mouseDown(80, 70);
+        internals.mouseUp(90, 60);
+        frame.contentWindow.internals.grantTransientActivation();
+        await target.requestPointerLock();
+        await internals.mouseEventThroughUIProcess("mousemove", 100, 60, { lockedPointerMovement: { x: 10, y: 0 } });
+        frame.contentDocument.exitPointerLock();
+        done();
+    });
+</script>

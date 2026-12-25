@@ -1,0 +1,1 @@
+mousemove at (60, 40) by (10, 0)
