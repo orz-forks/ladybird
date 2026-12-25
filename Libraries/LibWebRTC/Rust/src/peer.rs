@@ -6,9 +6,11 @@
 
 //! PeerConnection helpers built on top of the `webrtc` crate.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Result;
+use async_trait::async_trait;
 use webrtc::api::API;
 use webrtc::api::APIBuilder;
 use webrtc::api::media_engine::MediaEngine;
@@ -18,6 +20,9 @@ use webrtc::ice::network_type::NetworkType;
 use webrtc::peer_connection::RTCPeerConnection;
 use webrtc::peer_connection::configuration::RTCConfiguration;
 use webrtc::rtp_transceiver::rtp_codec::{RTCRtpHeaderExtensionCapability, RTPCodecType};
+use webrtc::util::vnet::interface::Interface;
+use webrtc::util::vnet::net::{Net, SocketProvider};
+use webrtc::util::{self, Conn};
 
 /// What a peer connection's ICE agent may reveal about, and do on, the local network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,8 +36,30 @@ pub enum LocalNetwork {
     Unavailable,
 }
 
+/// Who opens the sockets of a peer connection, and lists the interfaces to open them on.
+pub enum Sockets {
+    /// This process itself.
+    System,
+    Provider(Arc<dyn SocketProvider>),
+    /// Nobody, as on a machine without a network.
+    Nobody,
+}
+
+struct NoNetwork;
+
+#[async_trait]
+impl SocketProvider for NoNetwork {
+    fn interfaces(&self) -> Vec<Interface> {
+        Vec::new()
+    }
+
+    async fn bind(&self, _: SocketAddr) -> util::Result<Arc<dyn Conn + Send + Sync>> {
+        Err(util::Error::ErrNoInterface)
+    }
+}
+
 pub fn build_default_api() -> Result<API> {
-    build_api(LocalNetwork::Exposed)
+    build_api(LocalNetwork::Exposed, Sockets::System)
 }
 
 /// Offers the audio codecs that the renderer can decode, which are those that webrtc-rs does by default except for G722,
@@ -143,7 +170,7 @@ fn register_codecs(media_engine: &mut MediaEngine) -> Result<()> {
     Ok(())
 }
 
-pub fn build_api(local_network: LocalNetwork) -> Result<API> {
+pub fn build_api(local_network: LocalNetwork, sockets: Sockets) -> Result<API> {
     let mut media_engine = MediaEngine::default();
     register_codecs(&mut media_engine)?;
     // Required for routing bundled RTP streams to the right transceiver — without these
@@ -179,6 +206,14 @@ pub fn build_api(local_network: LocalNetwork) -> Result<API> {
         &mut media_engine,
     )?;
     let mut setting_engine = SettingEngine::default();
+    let provider = match sockets {
+        Sockets::System => None,
+        Sockets::Provider(provider) => Some(provider),
+        // NB: An ICE agent without a provider lists the interfaces as soon as it is made, even one that is to gather
+        //     nothing.
+        Sockets::Nobody => Some(Arc::new(NoNetwork) as Arc<dyn SocketProvider>),
+    };
+    setting_engine.set_vnet(provider.map(|provider| Arc::new(Net::Custom(provider))));
     // Restrict ICE to IPv4. Link-local IPv6 binds need a scope id that webrtc-rs
     // doesn't pass through, so any v6 host candidate fails to bind and we end up
     // with no candidate pairs at all.

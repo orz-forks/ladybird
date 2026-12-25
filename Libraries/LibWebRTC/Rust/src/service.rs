@@ -33,7 +33,9 @@ use webrtc::rtp_transceiver::rtp_codec::RTCRtpCodecCapability;
 use webrtc::stats::{ICECandidateStats, StatsReport, StatsReportType};
 use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
 
-use crate::peer::{LocalNetwork, build_api};
+use crate::peer::{LocalNetwork, Sockets, build_api};
+#[cfg(unix)]
+use crate::proxy::{MulticastSockets, ProxyClient, ProxySockets};
 use crate::video::VideoCodec;
 use crate::video_sender::NegotiatedVideoTrack;
 
@@ -66,17 +68,20 @@ const MIN_KEY_FRAME_REQUEST_INTERVAL: std::time::Duration = std::time::Duration:
 const MAX_RECENT_KEY_FRAME_REQUESTS: usize = 1024;
 // Messages from the renderer waiting to be handled. Past this, the renderer's sends wait instead.
 const INCOMING_QUEUE_CAPACITY: usize = 256;
-// Requests waiting behind a connection's host lookups. Past this, they're dropped.
+// Requests waiting behind a connection that is being created. Past this, they're dropped.
 const MAX_DEFERRED_REQUESTS: usize = 4 * INCOMING_QUEUE_CAPACITY;
 const HOST_LOOKUP_TIMEOUT: Duration = Duration::from_secs(5);
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Whether the browser lets this helper use the network at all. It doesn't when a proxy is configured, since none of
-/// WebRTC's traffic could go through it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How the browser lets this helper use the network.
+#[derive(Clone, Debug)]
 pub enum NetworkAccess {
     Allowed,
+    /// Not at all, as when a proxy is configured that none of WebRTC's traffic could go through.
     Denied,
+    /// Only through the browser's own proxy, which carries datagrams.
+    #[cfg(unix)]
+    ThroughProxy(Arc<ProxyClient>),
 }
 
 /// A track of the renderer's that is being sent. The renderer encodes (and possibly encrypts, as Discord's DAVE
@@ -95,8 +100,8 @@ enum SenderTrack {
 
 #[derive(Default)]
 struct Registry {
-    // Every id the renderer has created a connection under and not closed yet, including those still waiting for
-    // their host lookups, which aren't in pcs yet.
+    // Every id the renderer has created a connection under and not closed yet, including those that are still being
+    // created, which aren't in pcs yet.
     pc_ids: HashSet<u64>,
     pcs: HashMap<u64, Arc<RTCPeerConnection>>,
     data_channels: HashMap<u64, Arc<RTCDataChannel>>,
@@ -189,13 +194,24 @@ fn connect(transport: Transport) -> (SharedWriter, mpsc::Receiver<Incoming>, wat
 }
 
 pub async fn run(transport: Transport, network_access: NetworkAccess) -> Result<()> {
+    // NB: The multicast sockets of all peer connections come from one provider, and those of a connection that is made
+    //     before there is one come from the system.
+    #[cfg(unix)]
+    if let NetworkAccess::ThroughProxy(proxy) = &network_access {
+        webrtc::mdns::conn::set_socket_provider(Arc::new(MulticastSockets(proxy.clone())));
+    }
+    serve(transport, network_access).await
+}
+
+async fn serve(transport: Transport, network_access: NetworkAccess) -> Result<()> {
     let (writer, mut messages, disconnected) = connect(transport);
     let state = Arc::new(State::new(writer, network_access));
 
     // A connection whose ICE servers need host lookups waits for the renderer to answer them, so the loop keeps
     // reading meanwhile: the renderer may be blocked on a synchronous request of its own, which would hold up those
-    // answers. The other requests wait in line behind the connection, so that everything still happens in the order
-    // the renderer asked for it.
+    // answers. It doesn't have to wait for the proxy either, which every connection behind one asks about the network
+    // first. The other requests wait in line behind the connection, so that everything still happens in the order the
+    // renderer asked for it.
     let mut pending_creation: Option<Pin<Box<dyn Future<Output = Result<()>> + Send + '_>>> = None;
     let mut deferred: VecDeque<Deferred> = VecDeque::new();
 
@@ -248,7 +264,7 @@ pub async fn run(transport: Transport, network_access: NetworkAccess) -> Result<
         );
         if pending_creation.is_some() && !renderer_waits {
             if deferred.len() >= MAX_DEFERRED_REQUESTS {
-                log::warn!("dropping a request: too many are waiting for a peer connection's host lookups");
+                log::warn!("dropping a request: too many are waiting for a peer connection to be created");
                 if let Deferred::Message(incoming) = next {
                     incoming.reply_to.abandon(web_rtcclient_server::Endpoint::MAGIC);
                 }
@@ -259,7 +275,7 @@ pub async fn run(transport: Transport, network_access: NetworkAccess) -> Result<
         }
 
         let handled: Pin<Box<dyn Future<Output = Result<()>> + Send + '_>> = match next {
-            Deferred::Create(pc_id, configuration) if needs_host_lookups(&configuration) => {
+            Deferred::Create(pc_id, configuration) if waits_for_answers(&state, &configuration) => {
                 pending_creation = Some(Box::pin(create_peer_connection(&state, pc_id, configuration)));
                 continue;
             }
@@ -289,6 +305,11 @@ pub async fn run(transport: Transport, network_access: NetworkAccess) -> Result<
         for (_, peer) in peers {
             let _ = peer.close().await;
         }
+        // With their last datagrams they say goodbye to their peers, and give back what a TURN server allocated.
+        #[cfg(unix)]
+        if let NetworkAccess::ThroughProxy(proxy) = &state.network_access {
+            proxy.finish().await;
+        }
     };
     if tokio::time::timeout(TEARDOWN_TIMEOUT, teardown).await.is_err() {
         log::warn!("gave up closing peer connections");
@@ -317,7 +338,15 @@ struct PeerConfiguration {
     local_network: LocalNetwork,
 }
 
-fn parse_configuration(json: &str, network_access: NetworkAccess) -> Result<PeerConfiguration> {
+/// Leaves a peer connection without a network. One that may only relay, but has no servers for it, gathers no
+/// candidates.
+fn cut_off(configuration: &mut RTCConfiguration) -> LocalNetwork {
+    configuration.ice_servers.clear();
+    configuration.ice_transport_policy = RTCIceTransportPolicy::Relay;
+    LocalNetwork::Unavailable
+}
+
+fn parse_configuration(json: &str, network_access: &NetworkAccess) -> Result<PeerConfiguration> {
     use webrtc::peer_connection::policy::bundle_policy::RTCBundlePolicy;
     let host: HostConfiguration = serde_json::from_str(json)?;
     let mut configuration = RTCConfiguration {
@@ -337,14 +366,9 @@ fn parse_configuration(json: &str, network_access: NetworkAccess) -> Result<Peer
         ..Default::default()
     };
     let local_network = match (network_access, host.host_candidates) {
-        // Relaying through no servers gathers no candidates, so ICE never enumerates interfaces or opens a socket.
-        (NetworkAccess::Denied, _) => {
-            configuration.ice_servers.clear();
-            configuration.ice_transport_policy = RTCIceTransportPolicy::Relay;
-            LocalNetwork::Unavailable
-        }
-        (NetworkAccess::Allowed, HostCandidates::Exposed) => LocalNetwork::Exposed,
-        (NetworkAccess::Allowed, HostCandidates::Obfuscated) => LocalNetwork::Obfuscated,
+        (NetworkAccess::Denied, _) => cut_off(&mut configuration),
+        (_, HostCandidates::Exposed) => LocalNetwork::Exposed,
+        (_, HostCandidates::Obfuscated) => LocalNetwork::Obfuscated,
     };
     Ok(PeerConfiguration {
         configuration,
@@ -609,7 +633,7 @@ async fn begin_peer_connection(
         } else if registry.pc_ids.len() >= MAX_PEER_CONNECTIONS {
             Err(anyhow!("Too many peer connections"))
         } else {
-            let parsed = parse_configuration(&to_string(configuration), state.network_access);
+            let parsed = parse_configuration(&to_string(configuration), &state.network_access);
             if parsed.is_ok() {
                 registry.pc_ids.insert(pc_id);
             }
@@ -620,7 +644,8 @@ async fn begin_peer_connection(
         Ok(_) => String::new(),
         Err(error) => error.to_string(),
     };
-    // The renderer waits for this answer, so it has to come before the host lookups the renderer serves.
+    // The renderer waits for this answer, so it has to come before anything that takes its time, or that the renderer
+    // has to serve.
     reply.send(Server::CreatePeerConnectionResponse { error: error.into() });
     parsed.ok()
 }
@@ -631,30 +656,78 @@ fn check_new_configuration(
     reply: Reply<Server::SetConfigurationResponse>,
     configuration: libipc_rust::wire::Utf8String,
 ) {
-    let error = match parse_configuration(&to_string(configuration), state.network_access) {
+    let error = match parse_configuration(&to_string(configuration), &state.network_access) {
         Ok(_) => String::new(),
         Err(error) => error.to_string(),
     };
     reply.send(Server::SetConfigurationResponse { error: error.into() });
 }
 
-fn needs_host_lookups(configuration: &PeerConfiguration) -> bool {
-    configuration.configuration.ice_servers.iter().any(|server| {
-        server
-            .urls
-            .iter()
-            .any(|raw| Url::parse_url(raw).is_ok_and(|url| url.host.parse::<IpAddr>().is_err()))
-    })
+/// Whether creating a peer connection takes answers of others: of the renderer, for host lookups, or of the proxy.
+fn waits_for_answers(state: &State, configuration: &PeerConfiguration) -> bool {
+    match &state.network_access {
+        NetworkAccess::Allowed | NetworkAccess::Denied => {
+            configuration.configuration.ice_servers.iter().any(|server| {
+                server
+                    .urls
+                    .iter()
+                    .any(|raw| Url::parse_url(raw).is_ok_and(|url| url.host.parse::<IpAddr>().is_err()))
+            })
+        }
+        #[cfg(unix)]
+        NetworkAccess::ThroughProxy(_) => true,
+    }
 }
 
-async fn create_peer_connection(state: &Arc<State>, pc_id: u64, configuration: PeerConfiguration) -> Result<()> {
+/// Decides where the sockets of a new peer connection come from, and puts addresses in the place of the names of its
+/// ICE servers.
+async fn open_network(state: &State, pc_id: u64, configuration: &mut PeerConfiguration) -> Sockets {
     let PeerConfiguration {
-        mut configuration,
+        configuration,
         local_network,
     } = configuration;
-    configuration.ice_servers = resolve_ice_servers(state, std::mem::take(&mut configuration.ice_servers)).await;
-    let created: Result<RTCPeerConnection> =
-        async { Ok(build_api(local_network)?.new_peer_connection(configuration).await?) }.await;
+    match &state.network_access {
+        NetworkAccess::Allowed => {
+            configuration.ice_servers =
+                resolve_ice_servers(state, std::mem::take(&mut configuration.ice_servers)).await;
+            Sockets::System
+        }
+        NetworkAccess::Denied => Sockets::Nobody,
+        // NB: Whatever goes wrong here, the system may not take the place of the proxy.
+        #[cfg(unix)]
+        NetworkAccess::ThroughProxy(proxy) => match proxy.local_addresses().await {
+            Ok(local_addresses) => {
+                // The proxy's address is one that it made up, and pages may not mistake it for one of this machine.
+                if local_addresses.is_proxied {
+                    *local_network = LocalNetwork::Obfuscated;
+                }
+                Sockets::Provider(ProxySockets::new(
+                    proxy.clone(),
+                    local_addresses,
+                    &mut configuration.ice_servers,
+                ))
+            }
+            Err(error) => {
+                log::info!("peer connection {pc_id} has no network: {error}");
+                *local_network = cut_off(configuration);
+                Sockets::Nobody
+            }
+        },
+    }
+}
+
+async fn create_peer_connection(state: &Arc<State>, pc_id: u64, mut configuration: PeerConfiguration) -> Result<()> {
+    let sockets = open_network(state, pc_id, &mut configuration).await;
+    let PeerConfiguration {
+        configuration,
+        local_network,
+    } = configuration;
+    let created: Result<RTCPeerConnection> = async {
+        Ok(build_api(local_network, sockets)?
+            .new_peer_connection(configuration)
+            .await?)
+    }
+    .await;
     let pc = match created {
         Ok(pc) => Arc::new(pc),
         Err(error) => {
@@ -678,7 +751,7 @@ async fn create_peer_connection(state: &Arc<State>, pc_id: u64, configuration: P
         }
     };
     let mut registry = state.registry.lock().await;
-    // The renderer may have closed the connection while its host lookups ran.
+    // The renderer may have closed the connection while this waited for answers.
     if !registry.pc_ids.contains(&pc_id) {
         drop(registry);
         let _ = pc.close().await;
@@ -2174,6 +2247,10 @@ async fn forward_video_track(
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "proxied_connection_tests.rs"]
+mod proxied_connection_tests;
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -2221,7 +2298,7 @@ mod tests {
     }
 
     // The renderer's end has to stay open for the state to send anything.
-    fn new_state(network_access: NetworkAccess) -> (Arc<State>, Transport) {
+    pub(super) fn new_state(network_access: NetworkAccess) -> (Arc<State>, Transport) {
         let (writer, renderer) = crate::ipc::create_paired_transports().unwrap();
         (Arc::new(State::new(connect(writer).0, network_access)), renderer)
     }
@@ -2231,7 +2308,7 @@ mod tests {
         let PeerConfiguration {
             configuration: config,
             local_network,
-        } = parse_configuration(r#"{"ice_servers":[{"urls":["turn:localhost:3478"],"username":"user","credential":"password"}],"ice_transport_policy":"relay","bundle_policy":"max-bundle","ice_candidate_pool_size":2,"host_candidates":"obfuscated"}"#, NetworkAccess::Allowed).unwrap();
+        } = parse_configuration(r#"{"ice_servers":[{"urls":["turn:localhost:3478"],"username":"user","credential":"password"}],"ice_transport_policy":"relay","bundle_policy":"max-bundle","ice_candidate_pool_size":2,"host_candidates":"obfuscated"}"#, &NetworkAccess::Allowed).unwrap();
         assert_eq!(local_network, LocalNetwork::Obfuscated);
         assert_eq!(config.ice_servers[0].urls, ["turn:localhost:3478"]);
         assert_eq!(config.ice_servers[0].username, "user");
@@ -2257,7 +2334,7 @@ mod tests {
             "turns:192.0.2.1:5349",
             "stun:192.0.2.1:53",
         ];
-        let parsed = parse_configuration(&configuration_with_urls(&urls), NetworkAccess::Allowed).unwrap();
+        let parsed = parse_configuration(&configuration_with_urls(&urls), &NetworkAccess::Allowed).unwrap();
         assert_eq!(
             parsed.configuration.ice_servers[0].urls,
             [
@@ -2269,19 +2346,19 @@ mod tests {
         assert!(
             parse_configuration(
                 &configuration_with_urls(&["http://example.com"]),
-                NetworkAccess::Allowed
+                &NetworkAccess::Allowed
             )
             .is_err()
         );
         let too_many = vec!["stun:192.0.2.1:3478"; MAX_ICE_SERVER_URLS + 1];
-        assert!(parse_configuration(&configuration_with_urls(&too_many), NetworkAccess::Allowed).is_err());
+        assert!(parse_configuration(&configuration_with_urls(&too_many), &NetworkAccess::Allowed).is_err());
     }
 
     #[test]
     fn a_helper_without_network_access_gathers_nothing() {
         let parsed = parse_configuration(
             &configuration_with_urls(&["stun:192.0.2.1:3478"]),
-            NetworkAccess::Denied,
+            &NetworkAccess::Denied,
         )
         .unwrap();
         assert!(parsed.configuration.ice_servers.is_empty());
@@ -2359,13 +2436,17 @@ mod tests {
         );
     }
 
-    fn post<M: EndpointMessage>(renderer: &Transport, message: M) {
+    pub(super) fn post<M: EndpointMessage>(renderer: &Transport, message: M) {
         crate::ipc::send(renderer, 1, message).unwrap();
     }
 
     /// Waits for the service's next message to the renderer, which may be a client event or a synchronous answer.
     fn receive(renderer: &Transport) -> Result<crate::ipc::ClientMessage, Message> {
-        let (bytes, attachments) = renderer.receive().expect("the service hung up").into_parts();
+        decode(renderer.receive().expect("the service hung up"))
+    }
+
+    pub(super) fn decode(message: crate::ipc::ReceivedMessage) -> Result<crate::ipc::ClientMessage, Message> {
+        let (bytes, attachments) = message.into_parts();
         // None of the messages these tests expect carry attachments.
         match crate::ipc::ClientMessage::decode(bytes.as_ref(), Vec::new()) {
             Ok(message) => Ok(message),
@@ -2509,7 +2590,7 @@ mod tests {
         );
     }
 
-    async fn command<M: EndpointMessage>(state: &Arc<State>, message: M) {
+    pub(super) async fn command<M: EndpointMessage>(state: &Arc<State>, message: M) {
         let (bytes, attachments) = message.encode_message().unwrap();
         let message = Message::decode(&bytes, attachments).unwrap();
         tokio::time::timeout(

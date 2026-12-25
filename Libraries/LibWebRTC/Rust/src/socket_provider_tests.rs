@@ -202,10 +202,12 @@ impl mdns::conn::SocketProvider for MulticastSockets {
 /// Runs a test in a process of its own, which the kernel ends as soon as it makes a socket that isn't a UNIX one. The
 /// interfaces of a machine are listed through such a socket too. Besides, the provider of multicast sockets is one for
 /// the whole process, and other tests must not get ours.
-fn run_without_sockets(name: &str, test: impl Future<Output = ()>) {
+///
+/// `module` is the `module_path!()` of the test, and `name` its own.
+pub(crate) fn run_test_without_sockets(module: &str, name: &str, test: impl Future<Output = ()>) {
     const IS_CHILD: &str = "LADYBIRD_TEST_RUNS_WITHOUT_SOCKETS";
     if std::env::var_os(IS_CHILD).is_none() {
-        let path = format!("{}::{name}", module_path!().split_once("::").unwrap().1);
+        let path = format!("{}::{name}", module.split_once("::").unwrap().1);
         let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", &path, "--nocapture"])
             .env(IS_CHILD, "1")
@@ -231,6 +233,10 @@ fn run_without_sockets(name: &str, test: impl Future<Output = ()>) {
         .unwrap()
         .block_on(async { tokio::time::timeout(Duration::from_secs(30), test).await })
         .expect("the test takes too long");
+}
+
+fn run_without_sockets(name: &str, test: impl Future<Output = ()>) {
+    run_test_without_sockets(module_path!(), name, test);
 }
 
 #[cfg(target_os = "linux")]
@@ -308,15 +314,17 @@ impl turn::auth::AuthHandler for Credentials {
     }
 }
 
-/// A TURN server, which is a STUN server too.
-async fn start_turn_server(network: &Arc<Network>) -> turn::server::Server {
-    let net = Host::new_net(network, TURN_SERVER);
-    let conn = net.bind((TURN_SERVER, TURN_PORT).into()).await.unwrap();
+/// A TURN server, which is a STUN server too. It knows a "user" with the password "password".
+pub(crate) async fn start_turn_server(
+    net: Arc<Net>,
+    conn: Arc<dyn Conn + Send + Sync>,
+    address: Ipv4Addr,
+) -> turn::server::Server {
     turn::server::Server::new(turn::server::config::ServerConfig {
         conn_configs: vec![turn::server::config::ConnConfig {
             conn,
             relay_addr_generator: Box::new(turn::relay::relay_static::RelayAddressGeneratorStatic {
-                relay_address: TURN_SERVER.into(),
+                relay_address: address.into(),
                 address: "0.0.0.0".to_owned(),
                 net,
             }),
@@ -351,7 +359,7 @@ async fn new_peer(network: &Arc<Network>) -> RTCPeerConnection {
 }
 
 /// Sets the local description, and returns it with every candidate in it.
-async fn describe(peer: &RTCPeerConnection, description: RTCSessionDescription) -> RTCSessionDescription {
+pub(crate) async fn describe(peer: &RTCPeerConnection, description: RTCSessionDescription) -> RTCSessionDescription {
     let mut gathered = peer.gathering_complete_promise().await;
     peer.set_local_description(description).await.unwrap();
     let _ = gathered.recv().await;
@@ -359,7 +367,7 @@ async fn describe(peer: &RTCPeerConnection, description: RTCSessionDescription) 
 }
 
 /// The type and the address of each candidate.
-fn candidates(description: &RTCSessionDescription) -> BTreeSet<(String, String)> {
+pub(crate) fn candidates(description: &RTCSessionDescription) -> BTreeSet<(String, String)> {
     let lines = description.sdp.lines().filter(|line| line.starts_with("a=candidate:"));
     lines
         .map(|line| line.split(' ').collect::<Vec<_>>())
@@ -375,7 +383,9 @@ fn a_call_opens_no_socket_itself() {
             network: network.clone(),
             ..Default::default()
         }));
-        let turn_server = start_turn_server(&network).await;
+        let net = Host::new_net(&network, TURN_SERVER);
+        let conn = net.bind((TURN_SERVER, TURN_PORT).into()).await.unwrap();
+        let turn_server = start_turn_server(net, conn, TURN_SERVER).await;
         let (caller, callee) = (new_peer(&network).await, new_peer(&network).await);
 
         let (message_sender, mut message) = mpsc::unbounded_channel();

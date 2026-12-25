@@ -97,7 +97,8 @@ impl ScriptedProxy {
 fn framed_socket(names: Names) -> (FramedSocket, UnixStream) {
     let (stream, proxy) = UnixStream::pair().unwrap();
     let local_address = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 7), 40000);
-    (FramedSocket::new(stream, local_address, Arc::new(names)), proxy)
+    let socket = FramedSocket::new(stream, local_address, Arc::new(names), watch::channel(false).1);
+    (socket, proxy)
 }
 
 fn address(text: &str) -> SocketAddrV4 {
@@ -496,7 +497,12 @@ async fn a_proxy_that_does_not_read_does_not_keep_the_socket() {
     let (stream, mut proxy) = UnixStream::pair().unwrap();
     let (_read_half, write_half) = stream.into_split();
     let (sender, receiver) = mpsc::channel(MAX_QUEUED_DATAGRAMS);
-    let writing = tokio::spawn(write_frames(write_half, receiver, Duration::from_millis(50)));
+    let writing = tokio::spawn(write_frames(
+        write_half,
+        receiver,
+        watch::channel(false).1,
+        Duration::from_millis(50),
+    ));
     // More than a socket has room for
     for _ in 0..MAX_QUEUED_DATAGRAMS {
         sender.try_send(vec![0; 10000]).unwrap();
@@ -521,6 +527,46 @@ async fn what_has_no_frame_is_not_sent() {
     let frames = read_frames(&mut proxy).await;
     assert_eq!(frames.len(), 1);
     assert_eq!(frames[0].1.len(), MAX_DATAGRAM_SIZE);
+}
+
+#[tokio::test]
+async fn the_client_finishes_once_all_is_sent() {
+    let proxy = ScriptedProxy::new();
+    soon(proxy.client.finish()).await;
+
+    let proxy = ScriptedProxy::new();
+    let target = SocketAddr::from(address("192.0.2.1:1"));
+    let count = MAX_QUEUED_DATAGRAMS;
+    let (mut streams, mut sockets) = (Vec::new(), Vec::new());
+    for _ in 0..2 {
+        let (stream, socket) = tokio::join!(
+            async {
+                let (mut stream, _) = proxy.listener.accept().await.unwrap();
+                stream.read_exact(&mut [0; REQUEST_LENGTH]).await.unwrap();
+                stream.write_all(OPENED).await.unwrap();
+                stream
+            },
+            proxy.client.open(Command::Udp, ANY, Arc::default(), ANSWER_TIMEOUT)
+        );
+        let socket = socket.unwrap();
+        for _ in 0..count {
+            // Too much for the proxy to have room for all of it before it reads
+            socket.send_to(&[0; 10000], target).await.unwrap();
+        }
+        streams.push(stream);
+        // One that somebody forgot to drop ends too.
+        sockets.push(socket);
+    }
+    let mut finish = std::pin::pin!(proxy.client.finish());
+    let too_early = tokio::time::timeout(Duration::from_millis(20), &mut finish).await;
+    assert!(too_early.is_err());
+    let read = async {
+        for stream in &mut streams {
+            assert_eq!(read_frames(stream).await.len(), count);
+        }
+    };
+    tokio::join!(read, soon(finish));
+    drop(sockets);
 }
 
 #[test]

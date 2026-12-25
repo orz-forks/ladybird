@@ -32,7 +32,7 @@ use bytes::{Buf, BytesMut};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::{Mutex as AsyncMutex, OnceCell, mpsc};
+use tokio::sync::{Mutex as AsyncMutex, OnceCell, mpsc, watch};
 use webrtc::ice::url::Url;
 use webrtc::ice_transport::ice_server::RTCIceServer;
 use webrtc::mdns;
@@ -61,7 +61,7 @@ const MAX_DATAGRAMS_PER_WRITE: usize = 64;
 const READ_SIZE: usize = 16 * 1024;
 
 /// For what the proxy can answer by itself.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
 /// For what may need a server far away, or a program that the proxy has to have started first. The proxy gives up
 /// earlier than this.
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(90);
@@ -77,7 +77,7 @@ const FIRST_NAME_ADDRESS: Ipv4Addr = Ipv4Addr::new(198, 19, 0, 1);
 /// UDP ASSOCIATE of RFC 1928 is not among them, as it wants a UDP socket on this side.
 #[derive(Clone, Copy, Debug)]
 #[repr(u8)]
-enum Command {
+pub(crate) enum Command {
     Udp = 0x05,
     Interfaces = 0x80,
     MulticastDns = 0x81,
@@ -105,6 +105,8 @@ pub struct ProxyClient {
     login: Vec<u8>,
     /// What the proxy answered last, or nothing if it didn't.
     local_addresses: Mutex<Option<LocalAddresses>>,
+    /// Whether the sockets are to end. Each has a receiver while it may have something to send.
+    is_over: watch::Sender<bool>,
 }
 
 impl fmt::Debug for ProxyClient {
@@ -184,6 +186,7 @@ impl ProxyClient {
             path,
             login,
             local_addresses: Mutex::new(None),
+            is_over: watch::Sender::new(false),
         }))
     }
 
@@ -255,7 +258,19 @@ impl ProxyClient {
         time_limit: Duration,
     ) -> io::Result<FramedSocket> {
         let (stream, local_address) = tokio::time::timeout(time_limit, self.command(command, address)).await??;
-        Ok(FramedSocket::new(stream, local_address, names))
+        Ok(FramedSocket::new(
+            stream,
+            local_address,
+            names,
+            self.is_over.subscribe(),
+        ))
+    }
+
+    /// Ends the sockets, once what they had to send is with the proxy. That is on its way then, also when this process
+    /// ends, as it is with a UDP socket.
+    pub async fn finish(&self) {
+        self.is_over.send_replace(true);
+        self.is_over.closed().await;
     }
 }
 
@@ -389,10 +404,10 @@ struct FramedSocket {
 }
 
 impl FramedSocket {
-    fn new(stream: UnixStream, local_address: SocketAddrV4, names: Arc<Names>) -> Self {
+    fn new(stream: UnixStream, local_address: SocketAddrV4, names: Arc<Names>, is_over: watch::Receiver<bool>) -> Self {
         let (read_half, write_half) = stream.into_split();
         let (sender, receiver) = mpsc::channel(MAX_QUEUED_DATAGRAMS);
-        tokio::spawn(write_frames(write_half, receiver, WRITE_TIMEOUT));
+        tokio::spawn(write_frames(write_half, receiver, is_over, WRITE_TIMEOUT));
         Self {
             local_address,
             names,
@@ -413,14 +428,27 @@ impl FramedSocket {
     }
 }
 
-/// Writes until the socket is closed or dropped, and then what is still queued: TURN takes back what it allocated with
-/// its last datagrams.
+/// Writes until the socket is closed or dropped, or all of them are to end, and then what is still queued: TURN gives
+/// back what it allocated with its last datagrams.
 ///
 /// This is the only one to write, and it ends when a write fails or takes too long, because the proxy can't read
 /// anything that follows a part of a frame.
-async fn write_frames(mut stream: OwnedWriteHalf, mut frames: mpsc::Receiver<Vec<u8>>, time_limit: Duration) {
+async fn write_frames(
+    mut stream: OwnedWriteHalf,
+    mut frames: mpsc::Receiver<Vec<u8>>,
+    mut is_over: watch::Receiver<bool>,
+    time_limit: Duration,
+) {
     let mut batch = Vec::with_capacity(MAX_DATAGRAMS_PER_WRITE);
-    while frames.recv_many(&mut batch, MAX_DATAGRAMS_PER_WRITE).await > 0 {
+    loop {
+        let count = tokio::select! {
+            biased;
+            count = frames.recv_many(&mut batch, MAX_DATAGRAMS_PER_WRITE) => count,
+            Ok(_) = is_over.wait_for(|is_over| *is_over) => 0,
+        };
+        if count == 0 {
+            return;
+        }
         let bytes = batch.concat();
         batch.clear();
         let written = tokio::time::timeout(time_limit, stream.write_all(&bytes)).await;
@@ -679,6 +707,10 @@ impl Conn for MulticastSocket {
         self
     }
 }
+
+#[cfg(test)]
+#[path = "fake_proxy.rs"]
+pub(crate) mod fake_proxy;
 
 #[cfg(test)]
 #[path = "proxy_tests.rs"]
