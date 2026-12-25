@@ -379,6 +379,11 @@ public:
     // and certificate exceptions, and leaves its disk cache behind.
     void clear_container_data(String const& container);
 
+    // Quits once the pages that were closed before have sent their last requests, such as beacons, which takes a few
+    // seconds at most. Another browser gets the profile right away.
+    void quit_after_last_requests();
+    bool is_quitting_after_last_requests() const { return m_last_requests_timer; }
+
     // The session that the pages of extensions are in when the browser shows them for the tab, such as popups.
     static BrowsingSession& session_for_extension_pages(ViewImplementation const& tab);
 
@@ -659,6 +664,8 @@ protected:
 
     // A run stopped by SIGINT or SIGTERM ends like a quit, rather than like a crash.
     virtual void quit_for_signal();
+
+    void quit_if_no_process_is_closing();
 
     virtual void on_devtools_enabled() const { }
     virtual void on_devtools_disabled() const { }
@@ -1051,6 +1058,8 @@ private:
     OwnPtr<Core::TimeZoneWatcher> m_time_zone_watcher;
 
     Core::EventLoop* m_event_loop { nullptr };
+    // While quit_after_last_requests() waits.
+    RefPtr<Core::Timer> m_last_requests_timer;
 #if defined(AK_OS_WINDOWS)
     OwnPtr<IPC::HandleBrokerServer> m_handle_broker_server;
     // NB: This is declared before the processes that write to it, so it prints what they wrote once they are gone.

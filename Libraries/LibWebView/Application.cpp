@@ -428,6 +428,36 @@ void Application::quit_for_signal()
     m_event_loop->quit(0);
 }
 
+void Application::quit_after_last_requests()
+{
+    // NB: The user has closed the browser and sees nothing of this, but may wonder about processes that go on for long.
+    static constexpr auto time_for_last_requests = AK::Duration::from_seconds(5);
+
+    if (m_last_requests_timer)
+        return;
+    m_last_requests_timer = Core::Timer::create_single_shot(time_for_last_requests, [this] { m_event_loop->quit(0); });
+    m_last_requests_timer->start();
+
+    // NB: A user who starts the browser again does not wait, and what is not sent by then is lost.
+    if (m_browser_process)
+        m_browser_process->make_way_for_launches([this] { m_event_loop->quit(0); });
+
+    // NB: This is for processes that a shared worker kept. One of a service worker stays: the last requests of pages may
+    //     go through it.
+    for (auto const& client : m_web_content_clients)
+        client->close_server_if_unused();
+
+    quit_if_no_process_is_closing();
+}
+
+void Application::quit_if_no_process_is_closing()
+{
+    if (!m_last_requests_timer)
+        return;
+    if (!any_of(m_web_content_clients, [](auto const& client) { return client->is_closing(); }))
+        m_event_loop->quit(0);
+}
+
 bool Application::claim_cpu_profiler(ProcessType process_type)
 {
     if (m_cpu_profiler_claimed || m_browser_options.profile_tool != ProfileTool::CPU || m_browser_options.profile_helper_process != process_type)
@@ -4501,6 +4531,7 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
                 client->did_save_crash_report(report_name);
             m_web_content_clients.remove(client.release_nonnull());
         }
+        quit_if_no_process_is_closing();
         break;
     case ProcessType::Browser:
     case ProcessType::UI:

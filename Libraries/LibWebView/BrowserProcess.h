@@ -83,6 +83,11 @@ public:
     Function<void(Vector<URL::URL> const&)> on_new_tab;
     Function<void(Vector<URL::URL> const&, IsPrivate)> on_new_window;
 
+    // For a browser that is about to end: from now on, a launch on its profile gets no answer, runs the steps, and takes
+    // the profile once this process is gone.
+    // FIXME: On Windows, the launch fails instead, as it doesn't wait for this process.
+    void make_way_for_launches(Function<void()> on_launch);
+
 private:
     void accept_transport(NonnullOwnPtr<IPC::Transport>);
     struct HandoverResult {
@@ -99,6 +104,7 @@ private:
 #endif
 
     RefPtr<Core::LocalServer> m_local_server;
+    Function<void()> m_on_launch_while_ending;
     OwnPtr<Core::File> m_pid_file;
     ByteString m_startup_lock_path;
     ByteString m_pid_path;

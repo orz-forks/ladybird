@@ -78,9 +78,14 @@ static void enqueue_input_from_ui(View& view, u64 input_id, EventType event)
 
 namespace FFI {
 
-void hub_quit()
+void hub_quit(bool has_views)
 {
-    Core::EventLoop::current().quit(0);
+    // NB: A UI that quits has closed its views before. If it is gone without that, nobody looks after their pages any more,
+    //     and they may not go on.
+    if (has_views)
+        Core::EventLoop::current().quit(0);
+    else
+        Application::the().quit_after_last_requests();
 }
 
 bool hub_view_accepts_input(View const* view)

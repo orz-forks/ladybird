@@ -60,6 +60,10 @@ impl Browser {
         self.views.borrow().get(&id).cloned()
     }
 
+    pub(crate) fn has_views(&self) -> bool {
+        !self.views.borrow().is_empty()
+    }
+
     pub(crate) fn find(&self, id: u64) -> Option<View> {
         self.owned_view(id).filter(|view| !view.is_closed())
     }

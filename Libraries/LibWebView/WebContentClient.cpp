@@ -728,7 +728,10 @@ void WebContentClient::close_server_if_unused()
         any_detached_close_pending |= page.value->detached_close_pending();
     }
 
-    if (WorkerAgentManager::the().hosts_shared_worker(*this) || WorkerAgentManager::the().hosts_service_worker(*this))
+    // NB: A shared worker with an extended lifetime ends with the browser. Its process may have last requests of a page.
+    if (WorkerAgentManager::the().hosts_shared_worker(*this) && !Application::the().is_quitting_after_last_requests())
+        return;
+    if (WorkerAgentManager::the().hosts_service_worker(*this))
         return;
 
     if (!any_detached_close_pending) {

@@ -13,7 +13,7 @@ use libipc_rust::{Misbehavior, Reply};
 use std::rc::Rc;
 
 unsafe extern "C" {
-    pub fn hub_quit();
+    pub fn hub_quit(has_views: bool);
     pub fn hub_prepare_close(view: *mut CppView) -> PreparedClose;
     pub fn hub_close_immediately(view: *mut CppView);
     pub fn hub_end_evaluation_of_missing_view(view_id: u64, request_id: u64);
@@ -67,7 +67,7 @@ macro_rules! view_commands {
 impl Handler for Rc<Service> {
     fn peer_disconnected(&mut self) {
         // SAFETY: The dispatcher runs on the browser's main event loop.
-        unsafe { hub_quit() }
+        unsafe { hub_quit(self.browser.has_views()) }
     }
 
     fn ui_did_start(&mut self, _: messages::UiDidStart) -> Result<(), Misbehavior> {

@@ -503,8 +503,29 @@ ErrorOr<void> BrowserProcess::connect_as_server(ByteString const& socket_path)
 }
 #endif
 
+void BrowserProcess::make_way_for_launches(Function<void()> on_launch)
+{
+    m_on_launch_while_ending = move(on_launch);
+
+    // NB: Shutting a connection down takes it out of the table.
+    Vector<NonnullRefPtr<UIProcessConnectionFromClient>> launches;
+    for (auto const& connection : connections())
+        launches.append(*connection.value);
+    for (auto& launch : launches)
+        launch->shutdown();
+    if (!launches.is_empty())
+        m_on_launch_while_ending();
+}
+
 void BrowserProcess::accept_transport(NonnullOwnPtr<IPC::Transport> transport)
 {
+    if (m_on_launch_while_ending) {
+        // NB: The launch notices that the connection closes. An answer would have it leave its URLs to this browser.
+        transport->close();
+        m_on_launch_while_ending();
+        return;
+    }
+
     auto client = UIProcessConnectionFromClient::construct(move(transport), ++m_next_client_id);
     client->on_new_tab = [this](auto raw_urls) {
         if (this->on_new_tab)

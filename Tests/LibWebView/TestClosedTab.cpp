@@ -29,6 +29,7 @@ public:
     }
 
     NonnullOwnPtr<WebView::HeadlessWebView> create_view() const { return WebView::HeadlessWebView::create(m_theme, { 800, 600 }); }
+    Test::HeadlessApplication& application() { return *m_application; }
 
 private:
     Test::HeadlessTestEnvironment m_environment;
@@ -208,4 +209,17 @@ TEST_CASE(closed_tab_sends_its_last_requests)
     EXPECT(!beacons.server.held_requests_were_cancelled());
     beacons.server.send_held_responses();
     spin_until("the redirected beacon"sv, [&] { return beacons.requests.contains_slow("/destination"sv); });
+}
+
+TEST_CASE(quitting_browser_sends_last_requests_of_closed_tabs)
+{
+    TestFixture fixture { "TestClosedTabQuit"sv };
+    BeaconServer beacons;
+    open_and_close_page(fixture, beacons.page());
+    auto answer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(500), [&] { beacons.server.send_held_responses(); });
+    answer->start();
+    fixture.application().quit_after_last_requests();
+    EXPECT(!Core::EventLoop::current().was_exit_requested());
+    EXPECT_EQ(Core::EventLoop::current().exec(), 0);
+    EXPECT(beacons.requests.contains_slow("/destination"sv));
 }

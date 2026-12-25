@@ -571,8 +571,9 @@ void Application::did_clear_history_since(UnixDateTime since) const
 
 void Application::quit_for_signal()
 {
-    // NB: The UI keeps the session, so it is the UI that quits. We end along with it.
-    if (auto* ui = ConnectionFromUI::the()) {
+    // NB: The UI keeps the session, so it is the UI that quits. We end along with it, unless it is gone and we only wait
+    //     for the last requests of pages.
+    if (auto* ui = ConnectionFromUI::the(); ui && !is_quitting_after_last_requests()) {
         ui->send<Messages::HubClient::AppQuitForSignal>();
         return;
     }
