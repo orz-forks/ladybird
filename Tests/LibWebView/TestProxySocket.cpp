@@ -1495,3 +1495,15 @@ TEST_CASE(proxy_socket_webrtc_helper_does_not_run_without_a_login)
     EXPECT(!runs_with(path, "name:"sv));
     EXPECT(!runs_with(""sv, "name:password"sv));
 }
+
+// The browser has its helpers log statistics, but not the WebRTCClient, which can't.
+TEST_CASE(webrtc_without_a_proxy_socket_works_while_statistics_are_logged)
+{
+    Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+    auto statistics_argument = ByteString::formatted("--stats-log-dir={}/statistics", environment.directory());
+    Array arguments { statistics_argument.view() };
+    auto application = MUST(environment.create_application(arguments));
+
+    CallingPage page { WebView::Application::default_session() };
+    EXPECT_EQ(page.make_connection(), ""sv);
+}

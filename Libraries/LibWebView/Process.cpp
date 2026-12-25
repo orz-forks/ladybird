@@ -444,7 +444,8 @@ ErrorOr<Process::ProcessAndOutputCapture> Process::spawn_process(ProcessType typ
     auto spawn_options = options;
     apply_helper_spawn_options(type, spawn_options);
     Vector<ByteString> arguments_with_stats;
-    if (auto* stats_log = Core::StatsLog::the()) {
+    // NB: The WebRTCClient takes no samples, and ends at an argument that it does not know.
+    if (auto* stats_log = Core::StatsLog::the(); stats_log && type != ProcessType::WebRTCClient) {
         arguments_with_stats = Vector<ByteString> { options.arguments };
         arguments_with_stats.append(ByteString::formatted("--stats-log-dir={}", stats_log->directory()));
         spawn_options.arguments = arguments_with_stats;

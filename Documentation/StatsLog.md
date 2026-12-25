@@ -187,7 +187,7 @@ callback loop remains pending. These signals do not promise permanent visual qui
 Each helper opens its own file before installing its sandbox. Linux retains the open descriptor;
 macOS grants write access to that exact file. Sandboxes remain enabled. The directory must be
 absolute and files must be regular files. Symlinks are rejected. The macOS ProcessReaper is a system-library-only watchdog without an engine
-event loop and does not participate in stats logging.
+event loop and does not participate in stats logging, and neither does the WebRTCClient.
 
 Logging disabled leaves no logger, sampling timer or pending-work state. Hooks check a
 constant-initialized thread-local pointer before collecting statistics. Logging enabled adds JSON
