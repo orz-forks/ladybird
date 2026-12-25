@@ -797,6 +797,11 @@ void WebContentClient::did_delay_close_for_keepalive_fetches()
     }
 }
 
+bool WebContentClient::hosts_open_page() const
+{
+    return any_of(m_pages, [](auto const& page) { return page.value->is_open(); });
+}
+
 bool WebContentClient::is_closing() const
 {
     if (!is_open())

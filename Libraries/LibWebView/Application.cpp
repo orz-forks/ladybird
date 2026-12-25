@@ -2238,7 +2238,10 @@ static bool is_left_by_the_user(BrowsingSession const& session)
         if (&client.session() != &session)
             return IterationDecision::Continue;
         has_process = true;
-        has_process_for_pages |= client.is_open() && !client.is_closing() && !WorkerAgentManager::the().hosts_service_worker(client);
+        // NB: A shared worker whose pages are gone has an extended lifetime.
+        auto runs_only_workers = WorkerAgentManager::the().hosts_service_worker(client)
+            || (WorkerAgentManager::the().hosts_shared_worker(client) && !client.hosts_open_page());
+        has_process_for_pages |= client.is_open() && !client.is_closing() && !runs_only_workers;
         return IterationDecision::Continue;
     });
     return has_process && !has_process_for_pages;

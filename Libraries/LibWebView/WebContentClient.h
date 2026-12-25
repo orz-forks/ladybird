@@ -290,6 +290,7 @@ public:
     // Whether the process hosts no page anymore, but has yet to end: its last page unloads, or its last requests are
     // on their way.
     bool is_closing() const;
+    bool hosts_open_page() const;
     void close_server_if_unused();
     virtual void did_delay_close_for_keepalive_fetches() override;
     void note_origin_of_hosted_environment(URL::Origin const&);
