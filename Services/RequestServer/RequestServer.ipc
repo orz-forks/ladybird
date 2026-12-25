@@ -18,9 +18,10 @@ endpoint RequestServer
     // web_request_type: the type of the request as the webRequest API of extensions names it, such as "script", or
     // nothing for a request that extensions do not see. web_request_document_url: the URL of the document that the
     // request is for, if any. web_request_document_namespace_id and web_request_document_local_id: the ID of the
-    // document that asks, if any. web_request_chain_id: the random ID that the request keeps across its redirects, or 0.
-    // authentication_entry_id: the authentication entry that the request sends the stored credentials of, in place of
-    // those that cover its URL. The request sends none if the entry is gone or has other credentials by then.
+    // document that asks, if any. web_request_chain_id: the random ID that the request keeps across its redirects,
+    // and that its CORS preflight has too, or 0. authentication_entry_id: the authentication entry that the request
+    // sends the stored credentials of, in place of those that cover its URL. The request sends none if the entry is gone
+    // or has other credentials by then.
     start_request(u64 request_id, ByteString method, URL::URL url, Vector<HTTP::Header> request_headers, ByteBuffer request_body, HTTP::CacheMode cache_mode, Optional<HTTP::NetworkIsolationKey> network_isolation_key, HTTP::Cookie::IncludeCredentials include_credentials, bool create_transfer_lease, Optional<u32> address_selection_hint, bool notify_on_cache_miss, u64 originating_page_id, HTTP::Cookie::SameSiteContext same_site_context, ByteString web_request_type, Optional<URL::URL> web_request_document_url, Optional<u64> web_request_document_namespace_id, Optional<u64> web_request_document_local_id, u64 web_request_chain_id, bool allows_http_authentication, Optional<u64> authentication_entry_id) =|
     // owner_client_id: the client a UI process client expects to hold the lease
     adopt_request(int source_client_id, u64 source_request_id, u64 target_request_id, bool preserve_transfer_lease, Optional<int> owner_client_id) =|
@@ -32,6 +33,11 @@ endpoint RequestServer
     // RequestServer is exported from it and imported into the RequestServer of the site that navigates to it.
     export_request(u64 request_id) => (Optional<Requests::ExportedRequest> exported_request)
     import_request(u64 request_id, Requests::ExportedRequest exported_request, bool create_transfer_lease) =|
+
+    // What made the request with this chain ID is gone, such as a page, though the request goes on. From now on, its
+    // connection does not count towards how many a host gets, so that a server that never responds holds up nothing
+    // that comes after the page.
+    leave_connection_to_others(u64 chain_id) =|
 
     ensure_connection(u64 request_id, URL::URL url, ::RequestServer::CacheLevel cache_level) =|
 

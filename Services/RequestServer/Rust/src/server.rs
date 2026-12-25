@@ -1130,6 +1130,7 @@ impl request_server::Handler for ClientHandler {
                     chain_id: request.web_request_chain_id,
                     allows_http_authentication: request.allows_http_authentication,
                 }),
+                chain_id: request.web_request_chain_id,
                 authentication_entry_id: request.authentication_entry_id,
             },
         );
@@ -1293,6 +1294,22 @@ impl request_server::Handler for ClientHandler {
             transfer_lease,
         );
         client.requests.borrow_mut().insert(request_id, request);
+        Ok(())
+    }
+
+    fn leave_connection_to_others(&mut self, message: messages::LeaveConnectionToOthers) -> Result<(), Misbehavior> {
+        let chain_id = message.chain_id;
+        if chain_id == 0 {
+            return Err(Misbehavior("leave_connection_to_others: the chain ID of no request"));
+        }
+        self.client.chains_left_behind.borrow_mut().insert(chain_id);
+        let requests: Vec<_> = self.client.requests.borrow().values().cloned().collect();
+        for request in requests {
+            let mut request = request.borrow_mut();
+            if request.chain_id == chain_id {
+                request.leave_connection_to_others();
+            }
+        }
         Ok(())
     }
 

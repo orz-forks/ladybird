@@ -129,6 +129,11 @@ void RequestClient::ensure_connection(URL::URL const& url, RequestServer::CacheL
     async_ensure_connection(request_id, url, cache_level);
 }
 
+void RequestClient::leave_connection_to_others(u64 chain_id)
+{
+    async_leave_connection_to_others(chain_id);
+}
+
 void RequestClient::resolve_host(ByteString const& host, HostCacheUse cache_use, Function<void(Vector<ByteString>, ByteString)> on_resolved)
 {
     async_resolve_host(host, cache_use == HostCacheUse::Only, cache_use == HostCacheUse::Bypass, [on_resolved = move(on_resolved)](auto reply) {

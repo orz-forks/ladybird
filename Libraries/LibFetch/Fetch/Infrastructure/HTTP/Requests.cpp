@@ -6,6 +6,7 @@
 
 #include <AK/Array.h>
 #include <AK/CharacterTypes.h>
+#include <AK/Random.h>
 #include <LibFetch/Export.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Requests.h>
 #include <LibFetch/Fetch/Infrastructure/HTTP/Responses.h>
@@ -291,6 +292,13 @@ ByteString Request::byte_serialize_origin() const
     // Byte-serializing a request origin, given a request request, is to return the result of serializing a request
     // origin with request, isomorphic encoded.
     return TextCodec::isomorphic_encode(serialize_origin());
+}
+
+u64 Request::ensure_redirect_chain_id()
+{
+    while (m_redirect_chain_id == 0)
+        m_redirect_chain_id = get_random<u64>();
+    return m_redirect_chain_id;
 }
 
 // https://fetch.spec.whatwg.org/#concept-request-clone

@@ -59,6 +59,9 @@ struct CallbackState {
 type OnDone = Rc<dyn Fn(&[(*mut CURL, c_int)])>;
 type OnTunnelClosed = Rc<dyn Fn(curl_socket_t) -> bool>;
 
+/// How many more connections a host may get for transfers that do not count towards its limit.
+const MAXIMUM_ADDITIONAL_CONNECTIONS_PER_HOST: c_long = 64;
+
 /// How often libcurl may try a socket that the proxy has closed while it still waits for something on it.
 const CLOSED_SOCKET_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -79,6 +82,9 @@ pub struct Multi {
     /// Wakes the task that closes them when there is a deadline after there was none.
     idle_deadline_set: Rc<Notify>,
     idle_task: Option<JoinHandle<()>>,
+    maximum_connections_per_host: c_long,
+    /// How many transfers in this multi handle do not count towards that.
+    exempt_transfers: Cell<c_long>,
     this: Weak<Multi>,
 }
 
@@ -465,6 +471,8 @@ impl Multi {
                 tokio::task::spawn_local(task)
             }),
             idle_deadline_set,
+            maximum_connections_per_host,
+            exempt_transfers: Cell::new(0),
             this: this.clone(),
         });
 
@@ -608,6 +616,30 @@ impl Multi {
         assert_eq!(result, CURLM_OK, "libcurl removes an easy handle");
         self.note_transfer_started_or_ended();
         self.update_watches();
+    }
+
+    /// Has more transfers in this multi handle, or fewer, not count towards the connections that a host gets.
+    // NB: libcurl counts every connection to a host, so the host gets as many more. That is up to a limit, as a site
+    //     decides how many of its requests are left behind.
+    pub fn change_exempt_transfers(&self, change: c_long) {
+        self.exempt_transfers.set(self.exempt_transfers.get() + change);
+        let additional_connections = self.exempt_transfers.get().min(MAXIMUM_ADDITIONAL_CONNECTIONS_PER_HOST);
+        // SAFETY: The handle is alive, and the option takes a long.
+        unsafe {
+            curl_multi_setopt(
+                self.handle,
+                CURLMOPT_MAX_HOST_CONNECTIONS,
+                self.maximum_connections_per_host + additional_connections,
+            );
+        }
+        // NB: libcurl has the transfers that wait for a connection try again when another one leaves the multi handle,
+        //     and not when the limit changes.
+        if change > 0
+            && let Some(easy) = Easy::new()
+        {
+            self.add(&easy);
+            self.remove(&easy);
+        }
     }
 
     /// Notes that the transfer of an easy handle in this multi handle is over an HTTP/2 connection to an origin.

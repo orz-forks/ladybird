@@ -406,6 +406,7 @@ pub struct Request {
     resolver: Rc<Resolver>,
 
     request_id: u64,
+    pub chain_id: u64,
     kind: RequestType,
     state: State,
 
@@ -482,6 +483,7 @@ pub struct Request {
 
     easy: Option<Rc<Easy>>,
     easy_is_in_multi: bool,
+    is_exempt_from_connection_limit: bool,
     /// Whether libcurl has yet to report the result of the transfer.
     is_transfer_running: bool,
     /// The tunnel that the request was last sent in, if the transfer is not to send it again once that is gone.
@@ -591,6 +593,8 @@ pub struct FetchParameters {
     pub originating_page_id: Option<u64>,
     /// What the webRequest listeners of extensions see of the request, if they may see it.
     pub web_request: Option<WebRequestHints>,
+    /// The random ID that the request shares with its redirects and its CORS preflight, or 0.
+    pub chain_id: u64,
     pub authentication_entry_id: Option<u64>,
 }
 
@@ -1108,6 +1112,7 @@ impl Request {
                 ),
                 resolver: client.resolver.clone(),
                 request_id: parameters.request_id,
+                chain_id: parameters.chain_id,
                 kind,
                 state: State::Init,
                 web_request: parameters.web_request,
@@ -1156,6 +1161,7 @@ impl Request {
                 sampled_upload_bytes: 0,
                 easy: None,
                 easy_is_in_multi: false,
+                is_exempt_from_connection_limit: false,
                 is_transfer_running: false,
                 tunnel_sent_in: None,
                 notify_on_cache_miss: parameters.notify_on_cache_miss,
@@ -1250,6 +1256,7 @@ impl Request {
             notify_on_cache_miss: false,
             originating_page_id: None,
             web_request: None,
+            chain_id: 0,
             authentication_entry_id: None,
         };
         let request = Self::new(server, client, RequestType::Imported, parameters);
@@ -1593,6 +1600,7 @@ impl Request {
             notify_on_cache_miss: false,
             originating_page_id: None,
             web_request: None,
+            chain_id: 0,
             authentication_entry_id: None,
         };
         let request = Self::new(server, client, RequestType::Connect, parameters);
@@ -2685,6 +2693,7 @@ impl Request {
                 notify_on_cache_miss: false,
                 originating_page_id: None,
                 web_request: None,
+                chain_id: 0,
                 authentication_entry_id: self.authentication_entry_id,
             },
         );
@@ -3744,6 +3753,17 @@ impl Request {
         self.multi.add(&easy);
         self.easy_is_in_multi = true;
         self.is_transfer_running = true;
+        if self.client.chains_left_behind.borrow().contains(&self.chain_id) {
+            self.leave_connection_to_others();
+        }
+    }
+
+    /// Has the connection of the transfer, if one runs, not count towards those that its host gets.
+    pub fn leave_connection_to_others(&mut self) {
+        if self.easy_is_in_multi && !self.is_exempt_from_connection_limit {
+            self.is_exempt_from_connection_limit = true;
+            self.multi.change_exempt_transfers(1);
+        }
     }
 
     /// Creates the easy handle of the request. Returns false if the request failed over it.
@@ -4468,6 +4488,9 @@ impl Request {
         }
         if let Some(easy) = &self.easy {
             self.multi.remove(easy);
+        }
+        if std::mem::take(&mut self.is_exempt_from_connection_limit) {
+            self.multi.change_exempt_transfers(-1);
         }
         self.easy_is_in_multi = false;
         self.is_transfer_running = false;

@@ -70,6 +70,9 @@ public:
     RefPtr<Requests::RequestClient> request_client_for(Optional<HTTP::NetworkIsolationKey> const&) const;
     RefPtr<Requests::RequestClient> request_client_for_top_level_site(Optional<Utf16String> const&) const;
 
+    // For a request that outlives its document or worker.
+    void leave_connection_to_others(u64 redirect_chain_id);
+
     // Sites with clients, excluding the server with no site.
     Vector<Utf16String> top_level_sites() const;
     RefPtr<Requests::RequestClient> take_client_for_testing(Optional<Utf16String> const& top_level_site);

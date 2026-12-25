@@ -177,6 +177,8 @@ pub struct Client {
     /// Background revalidations of stored responses, which the client does not know about.
     pub revalidation_requests: RefCell<HashMap<u64, RequestRef>>,
     next_revalidation_request_id: Cell<u64>,
+    /// The chain IDs of the requests whose page or worker is gone, which leave the connections of a host to others.
+    pub chains_left_behind: RefCell<HashSet<u64>>,
     pub pending_prompts_for_credentials: RefCell<HashSet<u64>>,
     /// Counts the requests that the client starts in one go, for the wire-activity logging.
     pub request_bursts: BurstCounter,
@@ -254,6 +256,7 @@ impl Client {
             requests: RefCell::default(),
             revalidation_requests: RefCell::default(),
             next_revalidation_request_id: Cell::new(0),
+            chains_left_behind: RefCell::default(),
             pending_prompts_for_credentials: RefCell::default(),
             request_bursts: BurstCounter::default(),
             websockets: RefCell::default(),

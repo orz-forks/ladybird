@@ -11,7 +11,6 @@
 
 #include <AK/Debug.h>
 #include <AK/Mutex.h>
-#include <AK/Random.h>
 #include <AK/kmalloc.h>
 #include <LibFetch/ContentSecurityPolicy/FetchIntegration.h>
 #include <LibFetch/ContentSecurityPolicy/RequestViolation.h>
@@ -2168,8 +2167,7 @@ NonnullRefPtr<PendingResponse> http_network_or_cache_fetch(Infrastructure::Fetch
 
     // NB: The request goes on with the same ID after a redirect, which it follows as the same request. The clones of the
     //     request that go out have it too.
-    while (request->redirect_chain_id() == 0)
-        request->set_redirect_chain_id(get_random<u64>());
+    request->ensure_redirect_chain_id();
 
     // AD-HOC: The credentials that a request sent for a challenge were for the URL it had then. Navigating selects the
     //         authentication entry for the fetch that follows its prompt. A fetch on a new connection is for the same
@@ -2730,8 +2728,8 @@ NonnullRefPtr<PendingResponse> nonstandard_resource_loader_file_or_http_network_
     bool is_cors_preflight = request->method() == "OPTIONS"sv && request->header_list()->contains("Access-Control-Request-Method"sv);
     if (!is_cors_preflight) {
         load_request.set_web_request_type(ContentBlocker::web_request_type_from_fetch_metadata(request->destination(), request->initiator_type(), request->mode()));
-        load_request.set_redirect_chain_id(request->redirect_chain_id());
     }
+    load_request.set_redirect_chain_id(request->redirect_chain_id());
     // NB: The document of a navigation is the one that started it, not the one that it navigates to.
     if (auto const& client = request->client_snapshot())
         load_request.set_web_request_document_url(client->content_blocker_source_url);
@@ -3064,6 +3062,7 @@ NonnullRefPtr<PendingResponse> cors_preflight_fetch(Infrastructure::FetchParams 
     preflight->set_referrer_policy(request.referrer_policy());
     preflight->set_mode(Infrastructure::Request::Mode::CORS);
     preflight->set_response_tainting(Infrastructure::Request::ResponseTainting::CORS);
+    preflight->set_redirect_chain_id(fetch_params.request()->ensure_redirect_chain_id());
 
     // 2. Append (`Accept`, `*/*`) to preflight’s header list.
     preflight->header_list()->append({ "Accept"sv, "*/*"sv });

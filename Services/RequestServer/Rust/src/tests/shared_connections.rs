@@ -168,6 +168,91 @@ fn any_site_process_shares_the_connection_limit() {
     check_connection_limit(false);
 }
 
+const CHAIN: u64 = 7;
+
+fn request_in_chain(id: u64, url: &str) -> request_server::messages::StartRequest {
+    request_server::messages::StartRequest {
+        web_request_chain_id: CHAIN,
+        ..request(id, url, Some(SITE))
+    }
+}
+
+/// Fills every connection that a host gets with requests that get no answer, and leaves them behind.
+async fn leave_requests_behind(
+    service: &mut TestService,
+    server: &mut KeepAliveServer,
+    held: &mut Vec<oneshot::Sender<()>>,
+) -> TestClient {
+    let client = bind(service, SITE, Private::No).await;
+    for id in 1..=6 {
+        client.post(request_in_chain(id, &format!("{}hold", server.url())));
+    }
+    for _ in 1..=6 {
+        held.push(server.next_response().await);
+    }
+    client.post(request_server::messages::LeaveConnectionToOthers { chain_id: CHAIN });
+    client
+}
+
+#[test]
+fn requests_left_behind_take_no_connection_from_others() {
+    run_test(default_options(), async move |mut service| {
+        let mut server = KeepAliveServer::start().await;
+        let mut clients = Vec::new();
+        let mut held = Vec::new();
+        for _ in 0..2 {
+            let client = leave_requests_behind(&mut service, &mut server, &mut held).await;
+            // Such as the one that follows a redirect.
+            client.post(request_in_chain(7, &format!("{}hold", server.url())));
+            held.push(server.next_response().await);
+            clients.push(client);
+        }
+        let mut other = bind(&mut service, SITE, Private::No).await;
+        other.post(request(1, &server.url(), Some(SITE)));
+        finish(&mut other, 1).await;
+        clients[0].post(request(8, &server.url(), Some(SITE)));
+        finish(&mut clients[0], 8).await;
+
+        for response in held {
+            response.send(()).unwrap();
+        }
+        for client in &mut clients {
+            for id in 1..=7 {
+                finish(client, id).await;
+            }
+        }
+        let mut next_server = KeepAliveServer::start().await;
+        for id in 2..=8 {
+            other.post(request(id, &format!("{}hold", next_server.url()), Some(SITE)));
+        }
+        let mut held = Vec::new();
+        for _ in 0..6 {
+            held.push(next_server.next_response().await);
+        }
+        other.post(request(9, &server.url(), Some(SITE)));
+        finish(&mut other, 9).await;
+        assert_eq!(next_server.accepted.get(), 6);
+    });
+}
+
+#[test]
+fn request_that_waits_gets_a_connection_once_others_are_left_behind() {
+    run_test(default_options(), async move |mut service| {
+        let mut server = KeepAliveServer::start().await;
+        let gone = bind(&mut service, SITE, Private::No).await;
+        let mut held = Vec::new();
+        for id in 1..=6 {
+            gone.post(request_in_chain(id, &format!("{}hold", server.url())));
+            held.push(server.next_response().await);
+        }
+        let mut other = bind(&mut service, SITE, Private::No).await;
+        other.post(request(1, &server.url(), Some(SITE)));
+        other.wait_until_messages_are_handled().await;
+        gone.post(request_server::messages::LeaveConnectionToOthers { chain_id: CHAIN });
+        finish(&mut other, 1).await;
+    });
+}
+
 #[test]
 fn navigation_and_frame_reuse_a_connection_until_the_last_client_disconnects() {
     run_test(default_options(), async |mut service| {

@@ -232,9 +232,10 @@ public:
     [[nodiscard]] bool keepalive() const { return m_keepalive; }
     void set_keepalive(bool keepalive) { m_keepalive = keepalive; }
 
-    // NB: A random ID that the request keeps across its redirects, and that its clones share, so that the requests of
-    //     one redirect chain are known as one after they leave the process.
+    // NB: A random ID that the request keeps across its redirects, and that its clones and its CORS preflight share, so
+    //     that the requests of one redirect chain are known as one after they leave the process.
     [[nodiscard]] u64 redirect_chain_id() const { return m_redirect_chain_id; }
+    u64 ensure_redirect_chain_id();
     void set_redirect_chain_id(u64 id) { m_redirect_chain_id = id; }
 
     [[nodiscard]] Optional<InitiatorType> const& initiator_type() const { return m_initiator_type; }

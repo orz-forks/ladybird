@@ -177,6 +177,16 @@ RefPtr<Requests::RequestClient>& ResourceLoader::ensure_client_for(Optional<Utf1
     return m_site_request_clients.ensure(*top_level_site);
 }
 
+void ResourceLoader::leave_connection_to_others(u64 redirect_chain_id)
+{
+    if (m_request_client)
+        m_request_client->leave_connection_to_others(redirect_chain_id);
+    for (auto const& [site, client] : m_site_request_clients) {
+        if (client)
+            client->leave_connection_to_others(redirect_chain_id);
+    }
+}
+
 Vector<Utf16String> ResourceLoader::top_level_sites() const
 {
     Vector<Utf16String> top_level_sites;
