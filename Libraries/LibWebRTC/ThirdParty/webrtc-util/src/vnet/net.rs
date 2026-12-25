@@ -391,11 +391,22 @@ pub struct NetConfig {
     pub static_ip: String,
 }
 
+/// Opens the sockets of a [`Net`], for a process that may not open its own.
+#[async_trait]
+pub trait SocketProvider: Send + Sync {
+    /// The interfaces to gather host candidates on.
+    fn interfaces(&self) -> Vec<Interface>;
+    /// Opens a UDP socket, whose [`Conn::local_addr`] is the address of its candidate.
+    async fn bind(&self, addr: SocketAddr) -> Result<Arc<dyn Conn + Send + Sync>>;
+}
+
 // Net represents a local network stack equivalent to a set of layers from NIC
 // up to the transport (UDP / TCP) layer.
 pub enum Net {
     VNet(Arc<Mutex<VNet>>),
     Ifs(Vec<Interface>),
+    /// Asks the provider for everything, and the system for nothing.
+    Custom(Arc<dyn SocketProvider>),
 }
 
 impl Net {
@@ -475,6 +486,7 @@ impl Net {
                 net.get_interfaces().to_vec()
             }
             Net::Ifs(ifs) => ifs.clone(),
+            Net::Custom(sockets) => sockets.interfaces(),
         }
     }
 
@@ -493,6 +505,10 @@ impl Net {
                 }
                 None
             }
+            Net::Custom(sockets) => sockets
+                .interfaces()
+                .into_iter()
+                .find(|ifc| ifc.name == ifc_name),
         }
     }
 
@@ -500,7 +516,7 @@ impl Net {
     pub fn is_virtual(&self) -> bool {
         match self {
             Net::VNet(_) => true,
-            Net::Ifs(_) => false,
+            Net::Ifs(_) | Net::Custom(_) => false,
         }
     }
 
@@ -511,6 +527,11 @@ impl Net {
                 net.resolve_addr(use_ipv4, address).await
             }
             Net::Ifs(_) => Ok(conn::lookup_host(use_ipv4, address).await?),
+            // Never a lookup, which would go past the provider.
+            Net::Custom(_) => match address.parse::<SocketAddr>() {
+                Ok(addr) if addr.is_ipv4() == use_ipv4 => Ok(addr),
+                _ => Err(Error::ErrFailedToParseIpaddr),
+            },
         }
     }
 
@@ -521,6 +542,7 @@ impl Net {
                 net.bind(addr).await
             }
             Net::Ifs(_) => Ok(Arc::new(UdpSocket::bind(addr).await?)),
+            Net::Custom(sockets) => sockets.bind(addr).await,
         }
     }
 
@@ -547,13 +569,15 @@ impl Net {
 
                 Ok(Arc::new(conn))
             }
+            // Neither ICE nor TURN connects a socket.
+            Net::Custom(_) => Err(Error::Other("dial is not supported".to_owned())),
         }
     }
 
     pub fn get_nic(&self) -> Result<Arc<Mutex<dyn Nic + Send + Sync>>> {
         match self {
             Net::VNet(vnet) => Ok(Arc::clone(vnet) as Arc<Mutex<dyn Nic + Send + Sync>>),
-            Net::Ifs(_) => Err(Error::ErrVnetDisabled),
+            Net::Ifs(_) | Net::Custom(_) => Err(Error::ErrVnetDisabled),
         }
     }
 }

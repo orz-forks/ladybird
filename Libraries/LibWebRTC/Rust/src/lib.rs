@@ -12,6 +12,8 @@ pub mod media;
 pub mod peer;
 pub mod service;
 pub mod signal;
+#[cfg(test)]
+mod socket_provider_tests;
 pub mod video;
 pub mod video_sender;
 mod vpx_payload_descriptors;

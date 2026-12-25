@@ -1,12 +1,12 @@
 use core::sync::atomic;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use socket2::SockAddr;
-use tokio::net::{ToSocketAddrs, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::{mpsc, watch, Mutex};
-use util::ifaces;
+use util::{ifaces, Conn};
 
 use crate::config::*;
 use crate::error::*;
@@ -27,9 +27,27 @@ const DEFAULT_QUERY_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_MESSAGE_RECORDS: usize = 3;
 const RESPONSE_TTL: u32 = 120;
 
+/// Opens the multicast sockets, for a process that may not open its own.
+pub trait SocketProvider: Send + Sync {
+    /// Opens a socket on [`DEFAULT_DEST_ADDR`], or fails where there is no multicast. This may not
+    /// block. The first error in receiving ends the socket.
+    fn open(&self) -> Result<Arc<dyn Conn + Send + Sync>>;
+    /// The address of this machine that `peer` gets for one of our names.
+    fn local_addr_for(&self, peer: SocketAddr) -> Result<SocketAddr>;
+}
+
+static PROVIDER: OnceLock<Arc<dyn SocketProvider>> = OnceLock::new();
+
+/// Has every [`DnsConn`] made from now on take its socket from `provider`. Only the first call
+/// counts. This is one for the process, because the ICE agent makes its `DnsConn` where nothing can
+/// be handed to it.
+pub fn set_socket_provider(provider: Arc<dyn SocketProvider>) {
+    let _ = PROVIDER.set(provider);
+}
+
 // Conn represents a mDNS Server
 pub struct DnsConn {
-    socket: Mutex<Option<Arc<UdpSocket>>>,
+    socket: Mutex<Option<Arc<dyn Conn + Send + Sync>>>,
     server_task: Mutex<Option<tokio::task::JoinHandle<Result<()>>>>,
     dst_addr: SocketAddr,
 
@@ -53,13 +71,12 @@ struct QueryResult {
 
 impl DnsConn {
     #[cfg(test)]
-    async fn socket_weak_for_test(&self) -> std::sync::Weak<UdpSocket> {
+    async fn socket_weak_for_test(&self) -> std::sync::Weak<dyn Conn + Send + Sync> {
         let socket = self.socket.lock().await;
         Arc::downgrade(socket.as_ref().expect("mDNS socket is open"))
     }
 
-    /// server establishes a mDNS connection over an existing connection
-    pub fn server(addr: SocketAddr, config: Config) -> Result<Self> {
+    fn system_socket(addr: SocketAddr) -> Result<UdpSocket> {
         let socket = socket2::Socket::new(
             socket2::Domain::IPV4,
             socket2::Type::DGRAM,
@@ -102,7 +119,15 @@ impl DnsConn {
             }
         }
 
-        let socket = UdpSocket::from_std(socket.into())?;
+        Ok(UdpSocket::from_std(socket.into())?)
+    }
+
+    /// server establishes a mDNS connection over an existing connection
+    pub fn server(addr: SocketAddr, config: Config) -> Result<Self> {
+        let socket: Arc<dyn Conn + Send + Sync> = match PROVIDER.get() {
+            Some(provider) => provider.open()?,
+            None => Arc::new(Self::system_socket(addr)?),
+        };
 
         let local_names = config
             .local_names
@@ -118,7 +143,6 @@ impl DnsConn {
         let (closed, _) = watch::channel(false);
 
         let queries = Arc::new(Mutex::new(vec![]));
-        let socket = Arc::new(socket);
         let server_task = tokio::spawn({
             let is_server_closed = Arc::clone(&is_server_closed);
             let queries = Arc::clone(&queries);
@@ -280,7 +304,7 @@ impl DnsConn {
     async fn start(
         mut closed_rx: mpsc::Receiver<()>,
         close_server: Arc<atomic::AtomicBool>,
-        socket: Arc<UdpSocket>,
+        socket: Arc<dyn Conn + Send + Sync>,
         local_names: Vec<String>,
         dst_addr: SocketAddr,
         queries: Arc<Mutex<Vec<Query>>>,
@@ -308,6 +332,10 @@ impl DnsConn {
                         },
 
                         Err(err) => {
+                            // Trying again would fail again at once, and never stop.
+                            if PROVIDER.get().is_some() {
+                                return Err(Error::Other(err.to_string()));
+                            }
                             log::error!("Error receiving from socket connection: {err:?}");
                             continue;
                         },
@@ -328,7 +356,7 @@ impl DnsConn {
 
 async fn run(
     p: &mut Parser<'_>,
-    socket: &Arc<UdpSocket>,
+    socket: &Arc<dyn Conn + Send + Sync>,
     local_names: &[String],
     src: SocketAddr,
     dst_addr: SocketAddr,
@@ -420,7 +448,7 @@ async fn run(
 }
 
 async fn send_answer(
-    socket: &Arc<UdpSocket>,
+    socket: &Arc<dyn Conn + Send + Sync>,
     interface_addr: &SocketAddr,
     name: &str,
     dst: IpAddr,
@@ -457,14 +485,20 @@ async fn send_answer(
         msg.pack()?
     };
 
-    socket.send_to(&raw_answer, dst_addr).await?;
+    socket
+        .send_to(&raw_answer, dst_addr)
+        .await
+        .map_err(|err| Error::Other(err.to_string()))?;
     log::trace!("Sent answer to IP {dst}");
 
     Ok(())
 }
 
-async fn get_interface_addr_for_ip(addr: impl ToSocketAddrs) -> std::io::Result<SocketAddr> {
+async fn get_interface_addr_for_ip(addr: SocketAddr) -> Result<SocketAddr> {
+    if let Some(provider) = PROVIDER.get() {
+        return provider.local_addr_for(addr);
+    }
     let socket = UdpSocket::bind("0.0.0.0:0").await?;
     socket.connect(addr).await?;
-    socket.local_addr()
+    Ok(socket.local_addr()?)
 }
