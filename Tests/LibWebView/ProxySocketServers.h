@@ -83,8 +83,8 @@ public:
         ByteString authorization;
     };
 
-    // What a client of WebRTC asks for. The first of these is a command of RFC 1928 that means something else here: the
-    // datagrams go over the connection itself.
+    // What a client of WebRTC asks for. None of these is a command of RFC 1928, whose UDP ASSOCIATE wants a UDP socket on
+    // the side of the client. Here, the datagrams go over the connection itself.
     enum class Command : u8 {
         Udp = 0x05,
         ListInterfaces = 0x80,
