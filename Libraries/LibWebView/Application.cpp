@@ -442,8 +442,7 @@ void Application::quit_after_last_requests()
     if (m_browser_process)
         m_browser_process->make_way_for_launches([this] { m_event_loop->quit(0); });
 
-    // NB: This is for processes that a shared worker kept. One of a service worker stays: the last requests of pages may
-    //     go through it.
+    // NB: This is for processes that a shared worker kept.
     for (auto const& client : m_web_content_clients)
         client->close_server_if_unused();
 
@@ -454,7 +453,18 @@ void Application::quit_if_no_process_is_closing()
 {
     if (!m_last_requests_timer)
         return;
-    if (!any_of(m_web_content_clients, [](auto const& client) { return client->is_closing(); }))
+    auto is_any_process_closing = [&] {
+        return any_of(m_web_content_clients, [](auto const& client) { return client->is_closing(); });
+    };
+    if (is_any_process_closing())
+        return;
+
+    // NB: The last requests of pages may go through service workers, so these end after the pages did, and then send
+    //     their own.
+    ServiceWorkerRegistry::terminate_all_service_workers_to_quit();
+    for (auto const& client : m_web_content_clients)
+        client->close_server_if_unused();
+    if (!is_any_process_closing())
         m_event_loop->quit(0);
 }
 

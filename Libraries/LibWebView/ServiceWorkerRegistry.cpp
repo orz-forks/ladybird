@@ -2329,6 +2329,21 @@ void ServiceWorkerRegistry::send_heartbeat(ServiceWorkerRecord& worker)
     });
 }
 
+void ServiceWorkerRegistry::terminate_all_service_workers_to_quit()
+{
+    for (auto* registry : live_registries()) {
+        for (auto& [id, worker] : registry->m_service_workers) {
+            if (!worker->agent_id.has_value())
+                continue;
+            WorkerAgentManager::the().close_service_worker_agent(*worker->agent_id);
+            // NB: The worker keeps its state, whatever its process still answers. What it was in the middle of, such as
+            //     its activate event, goes on when the browser runs again.
+            worker->agent_id = {};
+            worker->process = nullptr;
+        }
+    }
+}
+
 void ServiceWorkerRegistry::terminate_service_worker_for_testing(ServiceWorkerId service_worker_id, bool kill_process)
 {
     auto worker = m_service_workers.get(service_worker_id);

@@ -109,6 +109,8 @@ public:
     void service_worker_did_import_script(Web::HTML::WorkerAgentId, Web::ServiceWorker::ServiceWorkerScriptResource);
     void service_worker_did_call_skip_waiting(Web::HTML::WorkerAgentId, IPC::Reply<>);
     void service_worker_did_change_pending_events(Web::HTML::WorkerAgentId, bool has_pending_events);
+    static void terminate_all_service_workers_to_quit();
+
     void terminate_service_worker_for_testing(Web::ServiceWorker::ServiceWorkerId, bool kill_process);
 
     void navigation_preload(ServiceWorkerClientEnvironment const&, Web::ServiceWorker::ServiceWorkerRegistrationId, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation, ByteString header_value, IPC::Reply<Optional<Web::ServiceWorker::ServiceWorkerNavigationPreloadState>> reply);
