@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // A host gets six connections. The keepalive fetches of documents that are gone go on, but do not count towards that,
+    // even if the server never responds.
+    asyncTest(async done => {
+        const server = httpTestServer();
+        const token = `keepalive-of-removed-document-${crypto.randomUUID()}`;
+        const heldURL = await server.createEcho("POST", `/${token}/held`, {
+            status: 200,
+            body: "",
+            wait_for_unblock: token,
+        });
+        const nextURL = await server.createEcho("GET", `/${token}/next`, {
+            status: 200,
+            headers: { "Access-Control-Allow-Origin": "*" },
+            body: "",
+        });
+
+        for (let i = 0; i < 3; ++i) {
+            const iframe = document.createElement("iframe");
+            document.body.append(iframe);
+            for (let j = 0; j < 4; ++j) iframe.contentWindow.navigator.sendBeacon(`${heldURL}?${i}${j}`, "last");
+            await timeout(50);
+            iframe.remove();
+        }
+
+        const response = await fetch(nextURL);
+        println(`The next request has a response: ${response.ok}`);
+        await fetch(new URL(`/unblock/${token}`, server.baseURL));
+        done();
+    });
+</script>

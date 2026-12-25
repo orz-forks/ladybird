@@ -5203,6 +5203,7 @@ void Document::destroy()
 
     // 2. Abort document.
     abort();
+    leave_keepalive_fetches_behind();
 
     m_page->notifications_document_destroyed(*this);
     if (auto find_in_page_session = m_page->find_in_page_session())
@@ -5426,6 +5427,19 @@ void Document::report_container_state_of_child_navigables()
             page().client().page_did_change_navigable_container_state(container->content_navigable()->id(), container->replicated_container_state());
         return TraversalDecision::Continue;
     });
+}
+
+// NB: The keepalive fetches of a document outlive it, see abort().
+void Document::leave_keepalive_fetches_behind()
+{
+    // NB: Once the Window is associated with another document, its fetches are not in the context of this one.
+    if (auto window = this->window(); !window || window->associated_document_if_any().ptr() != this)
+        return;
+    auto& fetch_controller_registry = HTML::relevant_agent(*this).fetch_controller_registry;
+    for (auto& controller : fetch_controller_registry.controllers()) {
+        if (controller->is_keepalive() && controller->is_awaiting_response() && controller->task_destination().is_for_document(*this))
+            fetch_controller_registry.leave_behind(*controller);
+    }
 }
 
 // https://html.spec.whatwg.org/multipage/document-lifecycle.html#abort-a-document

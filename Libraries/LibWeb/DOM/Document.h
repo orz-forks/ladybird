@@ -1628,6 +1628,8 @@ protected:
     }
 
 private:
+    void leave_keepalive_fetches_behind();
+
     void set_extra_flag(u8 flag, bool value)
     {
         m_document_core.extra_flags = static_cast<u8>(value ? (m_document_core.extra_flags | flag) : (m_document_core.extra_flags & ~flag));
