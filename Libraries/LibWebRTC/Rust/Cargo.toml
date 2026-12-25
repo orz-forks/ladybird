@@ -17,7 +17,7 @@ webrtc = "0.17.3"
 #     made of, and cargo leaves out the files of a crate that only crates from crates.io depend on.
 webrtc-mdns = "0.17.3"
 webrtc-util = "0.17.3"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 anyhow = "1"
 async-trait = "0.1"
 env_logger = "0.11"
@@ -29,6 +29,9 @@ base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libipc_rust = { path = "../../LibIPC/Rust" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc = "0.2"

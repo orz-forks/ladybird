@@ -10,6 +10,8 @@ pub mod ipc;
 #[cfg(feature = "test-tools")]
 pub mod media;
 pub mod peer;
+#[cfg(unix)]
+pub mod proxy;
 pub mod service;
 pub mod signal;
 #[cfg(test)]
