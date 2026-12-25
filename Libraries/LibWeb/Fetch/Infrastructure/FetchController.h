@@ -118,6 +118,11 @@ public:
 
     [[nodiscard]] bool response_arrived() const { return m_control_block->response_arrived(); }
 
+    // Whether the agent has yet to get the response of the fetch, or to hear that there is none. The headers of a
+    // redirect, for which response_arrived() returns true, are not the response.
+    [[nodiscard]] bool is_awaiting_response() const { return m_control_block->is_ongoing() && !m_fetch_ended && !m_has_response; }
+    void set_has_response() { m_has_response = true; }
+
     bool requires_network() const { return m_control_block->requires_network(); }
     bool has_started_request() const { return m_control_block->has_started_request(); }
     // The fetch this controller's fetch params started, and the executor its start was posted to. The controller's
@@ -191,6 +196,7 @@ private:
     GC::Ptr<CreateBodyStreamSteps> m_create_body_stream_steps;
 
     bool m_is_keepalive { false };
+    bool m_has_response { false };
     bool m_preload_reports_timing { false };
 
     struct StartedFetch {

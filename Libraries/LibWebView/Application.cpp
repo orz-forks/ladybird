@@ -2179,13 +2179,41 @@ Web::HTML::CrossProcessId Application::allocate_ui_process_cross_process_id()
     return m_ui_process_cross_process_id_allocator.allocate();
 }
 
+// Whether the user has closed the last page of the session. Processes may still hold it for a while: some await the
+// responses to the last requests of its pages, others run its service workers.
+static bool is_left_by_the_user(BrowsingSession const& session)
+{
+    bool has_view = false;
+    ViewImplementation::for_each_view([&](ViewImplementation const& view) {
+        has_view |= &view.session() == &session;
+        return has_view ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    if (has_view)
+        return false;
+
+    // NB: A session that no process holds yet is about to get its first view.
+    bool has_process = false;
+    bool has_process_for_pages = false;
+    WebContentClient::for_each_client([&](WebContentClient const& client) {
+        if (&client.session() != &session)
+            return IterationDecision::Continue;
+        has_process = true;
+        has_process_for_pages |= client.is_open() && !client.is_closing() && !WorkerAgentManager::the().hosts_service_worker(client);
+        return IterationDecision::Continue;
+    });
+    return has_process && !has_process_for_pages;
+}
+
 NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_private)
 {
     if (is_private == IsPrivate::No)
         return *the().m_default_session;
 
-    if (auto session = the().m_private_session.strong_ref())
-        return *session;
+    if (auto session = the().m_private_session.strong_ref()) {
+        if (!is_left_by_the_user(*session))
+            return *session;
+        the().reset_private_browsing_session();
+    }
 
     auto session = BrowsingSession::create(IsPrivate::Yes);
     // NB: Only the extensions that run in private windows hear of these, see ExtensionCookies. A session that a reset
@@ -2241,8 +2269,10 @@ NonnullRefPtr<BrowsingSession> Application::session_for_container(String const& 
     VERIFY(is_valid_container_id(container));
     auto& application = the();
 
+    // NB: A temporary container forgets everything with its last page, so the next page gets a new session. Any other
+    //     container has its data in a database, which two sessions may not have at once.
     if (auto it = application.m_container_sessions.find(container); it != application.m_container_sessions.end()) {
-        if (auto session = it->value.strong_ref())
+        if (auto session = it->value.strong_ref(); session && !(session->is_temporary_container() && is_left_by_the_user(*session)))
             return *session;
     }
 

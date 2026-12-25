@@ -53,6 +53,30 @@ void load_page(WebView::HeadlessWebView& view, URL::URL const& url)
     view.on_load_finish = nullptr;
 }
 
+void open_and_close_page(TestFixture const& fixture, URL::URL const& url)
+{
+    auto view = fixture.create_view();
+    load_page(*view, url);
+    IGNORE_USE_IN_ESCAPING_LAMBDA bool closed = false;
+    view->on_close = [&] { closed = true; };
+    view->prepare_for_close_without_prompting()();
+    spin_until("the close"sv, [&] { return closed; });
+}
+
+// A page that sends a beacon as it goes, which the server holds back and then redirects. It is for the page's process to
+// follow that.
+struct BeaconServer {
+    URL::URL page() const { return server.url("127.0.0.1"sv, "/page"sv); }
+
+    Vector<ByteString> requests;
+    Test::PageServer server { [this](StringView path) {
+        requests.append(path);
+        if (path == "/moved"sv)
+            return Test::PageResponse { .status = "307 Temporary Redirect"sv, .headers = "Location: /destination\r\n"sv, .hold = true };
+        return Test::PageResponse { .body = "<!DOCTYPE html><script>onpagehide = () => navigator.sendBeacon('/moved', 'last')</script>"sv };
+    } };
+};
+
 size_t number_of(Vector<ByteString> const& paths, StringView wanted)
 {
     size_t count = 0;
@@ -171,4 +195,17 @@ TEST_CASE(closed_tab_ends_its_reload)
             }
         }
     }
+}
+
+TEST_CASE(closed_tab_sends_its_last_requests)
+{
+    TestFixture fixture { "TestClosedTabLastRequests"sv };
+    BeaconServer beacons;
+    open_and_close_page(fixture, beacons.page());
+    spin_until("the beacon"sv, [&] { return beacons.requests.contains_slow("/moved"sv); });
+    // NB: A process that had nothing left to send would be ended by now.
+    (void)Test::spin_until([] { return false; }, AK::Duration::from_milliseconds(5500));
+    EXPECT(!beacons.server.held_requests_were_cancelled());
+    beacons.server.send_held_responses();
+    spin_until("the redirected beacon"sv, [&] { return beacons.requests.contains_slow("/destination"sv); });
 }

@@ -154,6 +154,7 @@ void FetchEventSink::handle_event(Engine::EngineEvent event)
 
     event.visit(
         [&](Engine::Event::ResponseDelivery& delivery) {
+            controller->set_has_response();
             finish_fetch_response_handover(controller, move(delivery));
         },
         [&](Engine::Event::RequestBodyProgress const& progress) {
@@ -221,6 +222,9 @@ void FetchEventSink::handle_event(Engine::EngineEvent event)
         [](Engine::Event::BodyChannelReadable const&) { VERIFY_NOT_REACHED(); },
         [](Engine::Event::DeliveryEnd const&) { VERIFY_NOT_REACHED(); },
         [](Engine::Event::RequestTransmissionStarted const&) { VERIFY_NOT_REACHED(); });
+
+    if (controller->is_keepalive() && m_controller_registry)
+        m_controller_registry->keepalive_fetch_did_progress();
 }
 
 }

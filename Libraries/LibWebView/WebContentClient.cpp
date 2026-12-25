@@ -8,6 +8,7 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/NeverDestroyed.h>
+#include <AK/QuickSort.h>
 #include <AK/WeakPtr.h>
 #include <LibCore/ElapsedTimer.h>
 #include <LibCore/EventLoop.h>
@@ -111,6 +112,9 @@ void WebContentClient::close_worker_agent(Web::PageId page_id, Web::HTML::Worker
 
 void WebContentClient::note_hosted_document(CanonicalDocument const& document)
 {
+    if (auto const& origin = document.origin(); !origin.is_opaque() && !origin.is_file_origin())
+        m_origin_of_last_hosted_document = origin;
+
     // NB: An about:blank document starts out empty, and its origin is that of a document the process already hosts or
     //     an opaque one that nothing else can script.
     if (m_has_hosted_more_than_tabs_of_one_origin || Web::HTML::url_matches_about_blank(document.creation_url()))
@@ -232,6 +236,15 @@ HashTable<WebContentClient*>& WebContentClient::clients()
 static constexpr auto detached_page_close_timeout_ms = 1000;
 static constexpr auto close_server_exit_timeout_ms = 5000;
 static constexpr auto detached_page_forced_exit_timeout_ms = detached_page_close_timeout_ms + close_server_exit_timeout_ms;
+// How long a process whose pages are gone may await the responses to their keepalive fetches. Other browsers give these
+// as long.
+static constexpr auto keepalive_fetches_timeout_ms = 30'000;
+// Each of these fetches occupies a connection, of which a host gets six with HTTP/1.1. If its server never responded, a
+// few closed pages would take all of them, and the site would not load again for as long as their processes wait. So of
+// the processes of a site, only the last ones get all that time. The others get enough for a server that responds, as
+// many can start to wait at once when a window with many tabs closes.
+static constexpr size_t maximum_processes_of_site_with_all_time_for_keepalive_fetches = 2;
+static constexpr auto keepalive_fetches_timeout_of_other_processes_ms = 3'000;
 
 WebContentClient::WebContentClient(NonnullOwnPtr<IPC::Transport> transport, BrowsingSession& session, Web::PageId initial_page_id, Web::HTML::CrossProcessId root_navigable_id)
     : IPC::ConnectionToServer<WebContentClientEndpoint, WebContentServerEndpoint, WebContentClientPageRoutingStub>(*this, move(transport))
@@ -740,6 +753,54 @@ void WebContentClient::close_server_if_unused()
 
     if (!m_detached_page_close_timer->is_active())
         m_detached_page_close_timer->start();
+}
+
+void WebContentClient::did_delay_close_for_keepalive_fetches()
+{
+    // NB: The process gets this time once, or it could stay for as long as it likes.
+    if (!m_requested_close || m_time_of_delayed_close.has_value())
+        return;
+    m_time_of_delayed_close = MonotonicTime::now();
+    Application::process_manager().cancel_forced_exit(child_id());
+    Application::process_manager().force_exit_after_timeout(child_id(), keepalive_fetches_timeout_ms);
+
+    if (!m_origin_of_last_hosted_document.has_value())
+        return;
+
+    // NB: The task manager lists a process with the site of its pages, and this one has none any more.
+    if (auto process = Application::process_manager().find_child(child_id()); process.has_value())
+        process->set_site_url(URL::Parser::basic_parse(m_origin_of_last_hosted_document->serialize()));
+
+    Vector<WebContentClient const*> processes_of_site;
+    for_each_client([&](WebContentClient& client) {
+        if (!client.is_open() || !client.m_time_of_delayed_close.has_value() || &client.session() != &session())
+            return IterationDecision::Continue;
+        if (client.m_origin_of_last_hosted_document.has_value() && client.m_origin_of_last_hosted_document->is_same_site(*m_origin_of_last_hosted_document))
+            processes_of_site.append(&client);
+        return IterationDecision::Continue;
+    });
+    quick_sort(processes_of_site, [](auto const* a, auto const* b) { return *a->m_time_of_delayed_close > *b->m_time_of_delayed_close; });
+    for (size_t i = maximum_processes_of_site_with_all_time_for_keepalive_fetches; i < processes_of_site.size(); ++i) {
+        auto const& client = *processes_of_site[i];
+        auto time_waited_ms = (*m_time_of_delayed_close - *client.m_time_of_delayed_close).to_milliseconds();
+        Application::process_manager().cancel_forced_exit(client.child_id());
+        Application::process_manager().force_exit_after_timeout(client.child_id(), max<i64>(0, keepalive_fetches_timeout_of_other_processes_ms - time_waited_ms));
+    }
+}
+
+bool WebContentClient::is_closing() const
+{
+    if (!is_open())
+        return false;
+    if (m_requested_close)
+        return true;
+    bool any_detached_close_pending = false;
+    for (auto const& page : m_pages) {
+        if (page.value->is_open())
+            return false;
+        any_detached_close_pending |= page.value->detached_close_pending();
+    }
+    return any_detached_close_pending;
 }
 
 void WebContentClient::destroy_all_compositor_contexts()

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <AK/Badge.h>
+#include <AK/Function.h>
 #include <AK/HashMap.h>
 #include <AK/Noncopyable.h>
 #include <AK/Vector.h>
@@ -46,11 +47,21 @@ public:
     void release_fetch(Engine::FetchId);
     [[nodiscard]] bool roots(FetchControllerToken) const;
 
+    // Whether a keepalive fetch has yet to get its response, or to fail. A redirect or a CORS preflight is not the
+    // response: this process follows the one and awaits the other before it makes the request itself.
+    [[nodiscard]] bool has_unanswered_keepalive_fetch() const;
+
+    // Runs the steps once no keepalive fetch is unanswered, from the event loop. Later steps replace earlier ones.
+    void when_keepalive_fetches_are_answered(Function<void()> steps);
+    void keepalive_fetch_did_progress();
+
 private:
     u64 m_id { 0 };
     HashMap<u64, GC::Weak<FetchController>> m_controllers;
 
     HashMap<Engine::FetchId, GC::Root<FetchController>> m_rooted_fetches;
+
+    Function<void()> m_when_keepalive_fetches_are_answered;
 };
 
 }

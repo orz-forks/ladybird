@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <AK/Atomic.h>
+#include <LibCore/EventLoop.h>
 #include <LibGC/WeakInlines.h>
 #include <LibWeb/Fetch/Infrastructure/FetchController.h>
 #include <LibWeb/Fetch/Infrastructure/FetchControllerRegistry.h>
@@ -30,6 +32,7 @@ void FetchControllerRegistry::remove(Badge<FetchController>, FetchControllerToke
 {
     VERIFY(token.registry_id() == m_id);
     m_controllers.remove(token.serial());
+    keepalive_fetch_did_progress();
 }
 
 GC::Ptr<FetchController> FetchControllerRegistry::find(FetchControllerToken token) const
@@ -71,6 +74,27 @@ bool FetchControllerRegistry::roots(FetchControllerToken token) const
             return true;
     }
     return false;
+}
+
+bool FetchControllerRegistry::has_unanswered_keepalive_fetch() const
+{
+    return any_of(m_controllers, [](auto const& entry) {
+        auto controller = entry.value.ptr();
+        return controller && controller->is_keepalive() && controller->is_awaiting_response();
+    });
+}
+
+void FetchControllerRegistry::when_keepalive_fetches_are_answered(Function<void()> steps)
+{
+    m_when_keepalive_fetches_are_answered = move(steps);
+    keepalive_fetch_did_progress();
+}
+
+void FetchControllerRegistry::keepalive_fetch_did_progress()
+{
+    if (!m_when_keepalive_fetches_are_answered || has_unanswered_keepalive_fetch())
+        return;
+    Core::deferred_invoke(exchange(m_when_keepalive_fetches_are_answered, {}));
 }
 
 }

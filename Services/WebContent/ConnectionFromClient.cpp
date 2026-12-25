@@ -59,6 +59,7 @@
 #include <LibWeb/DOMURL/DOMURL.h>
 #include <LibWeb/Dump.h>
 #include <LibWeb/Fetch/Fetching/Fetching.h>
+#include <LibWeb/Fetch/Infrastructure/FetchControllerRegistry.h>
 #include <LibWeb/FileAPI/BlobURLStore.h>
 #include <LibWeb/Gamepad/GamepadRegistry.h>
 #include <LibWeb/HTML/AutoplaySettings.h>
@@ -74,6 +75,7 @@
 #include <LibWeb/HTML/LocalTraversableNavigable.h>
 #include <LibWeb/HTML/NavigableContainer.h>
 #include <LibWeb/HTML/RemoteNavigable.h>
+#include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/DevToolsConsole.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
 #include <LibWeb/HTML/Scripting/TemporaryExecutionContext.h>
@@ -509,9 +511,22 @@ Optional<PageClient const&> ConnectionFromClient::page(Web::PageId index, Source
     return {};
 }
 
+// NB: The requests of a process end with it, and the last ones of a page only start as it unloads. So the process stays
+//     for the keepalive fetches of its documents, which outlive them.
+// FIXME: Those of its workers are lost. Each worker has an agent of its own.
 void ConnectionFromClient::close_server()
 {
-    shutdown();
+    auto& fetch_controller_registry = Web::HTML::surrounding_agent().fetch_controller_registry;
+    if (!fetch_controller_registry.has_unanswered_keepalive_fetch()) {
+        shutdown();
+        return;
+    }
+
+    // NB: The UI process ends this process if a response takes too long.
+    async_did_delay_close_for_keepalive_fetches();
+    fetch_controller_registry.when_keepalive_fetches_are_answered([this] {
+        shutdown();
+    });
 }
 
 void ConnectionFromClient::start_worker_thread(IPC::ChannelEnd<WebWorkerServerEndpoint> worker_end, Web::HTML::AgentType agent_type)
