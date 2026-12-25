@@ -1957,6 +1957,8 @@ dependencies = [
  "serde_json",
  "tokio",
  "webrtc",
+ "webrtc-mdns",
+ "webrtc-util",
 ]
 
 [[package]]
@@ -4585,8 +4587,6 @@ dependencies = [
 [[package]]
 name = "webrtc-mdns"
 version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a904897c6eb7fd770bec8dc26c4b8c0c21715d6f0e3047e5e6e45816a4fd027f"
 dependencies = [
  "log",
  "socket2 0.5.10",
@@ -4652,8 +4652,6 @@ dependencies = [
 [[package]]
 name = "webrtc-util"
 version = "0.17.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b5fefd16348c0923d686d02a8d0c3eed16115190fdb64ee163ee4310bbf57e1"
 dependencies = [
  "async-trait",
  "bitflags 1.3.2",

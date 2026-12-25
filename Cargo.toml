@@ -77,8 +77,13 @@ members = [
 ]
 exclude = [
     "Libraries/LibJS/Flap",
+    "Libraries/LibWebRTC/ThirdParty",
 ]
 resolver = "2"
+
+[patch.crates-io]
+webrtc-mdns = { path = "Libraries/LibWebRTC/ThirdParty/webrtc-mdns" }
+webrtc-util = { path = "Libraries/LibWebRTC/ThirdParty/webrtc-util" }
 
 [profile.release]
 panic = "abort"

@@ -1,0 +1,4 @@
+# The style of webrtc-rs, so that formatting a file here changes nothing that upstream wrote.
+max_width = 100
+edition = "2021"
+style_edition = "2021"

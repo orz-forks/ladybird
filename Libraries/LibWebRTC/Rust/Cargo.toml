@@ -13,6 +13,10 @@ required-features = ["test-tools"]
 
 [dependencies]
 webrtc = "0.17.3"
+# NB: These are named here only because we carry them in ThirdParty/. The build learns from cargo which files the crate is
+#     made of, and cargo leaves out the files of a crate that only crates from crates.io depend on.
+webrtc-mdns = "0.17.3"
+webrtc-util = "0.17.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 anyhow = "1"
 async-trait = "0.1"

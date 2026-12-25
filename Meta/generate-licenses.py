@@ -633,6 +633,13 @@ def cargo_metadata(cargo: str, source_dir: pathlib.Path, rust_target: Optional[s
     return json.loads(result.stdout)
 
 
+def is_third_party_crate(crate: dict[str, Any], workspace_root: str) -> bool:
+    if crate["source"] is not None:
+        return True
+    # Cargo names no source for a crate that we carry a copy of, as it names none for our own.
+    return "ThirdParty" in pathlib.Path(crate["manifest_path"]).relative_to(workspace_root).parts
+
+
 def linked_third_party_crates(metadata: dict[str, Any]) -> list[dict[str, Any]]:
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
@@ -649,7 +656,10 @@ def linked_third_party_crates(metadata: dict[str, Any]) -> list[dict[str, Any]]:
             if any(dep_kind["kind"] is None for dep_kind in dependency["dep_kinds"]):
                 pending.append(dependency["pkg"])
 
-    crates = [packages[package_id] for package_id in visited if packages[package_id]["source"] is not None]
+    workspace_root = metadata["workspace_root"]
+    crates = [
+        packages[package_id] for package_id in visited if is_third_party_crate(packages[package_id], workspace_root)
+    ]
     return sorted(crates, key=lambda crate: (crate["name"].lower(), crate["version"]))
 
 
