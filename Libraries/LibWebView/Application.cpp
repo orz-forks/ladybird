@@ -11,6 +11,7 @@
 #include <AK/JsonObject.h>
 #include <AK/LexicalPath.h>
 #include <AK/Math.h>
+#include <AK/Memory.h>
 #include <AK/Random.h>
 #include <AK/ScopeGuard.h>
 #include <AK/StringBuilder.h>
@@ -673,8 +674,13 @@ void BrowserArguments::add_options(Core::ArgsParser& args_parser)
 static ErrorOr<Optional<ByteString>> take_proxy_credentials_from_environment()
 {
     static constexpr auto name = "LADYBIRD_PROXY_CREDENTIALS"sv;
-    // NB: This copies the text, which goes with the variable.
-    auto credentials = Core::Environment::get(name).map([](auto value) { return value.to_byte_string(); });
+    auto value = Core::Environment::get(name);
+    if (!value.has_value())
+        return OptionalNone {};
+    auto credentials = value->to_byte_string();
+    // NB: Unsetting a variable leaves its text where it was when the process started. There other processes can read it,
+    //     and a crash has it written to the system's log.
+    secure_zero(const_cast<char*>(value->characters_without_null_termination()), value->length());
     TRY(Core::Environment::unset(name));
     return credentials;
 }

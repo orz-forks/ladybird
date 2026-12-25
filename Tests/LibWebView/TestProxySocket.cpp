@@ -6,6 +6,7 @@
 
 #include "HeadlessTest.h"
 #include "ProxySocketServers.h"
+#include <AK/AllOf.h>
 #include <AK/AnyOf.h>
 #include <AK/Array.h>
 #include <AK/Atomic.h>
@@ -48,6 +49,7 @@
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/SessionSettings.h>
 #include <LibWebView/Settings.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 // With a proxy socket, every request goes through it, and the RequestServer reaches nothing else.
@@ -653,6 +655,30 @@ TEST_CASE(without_a_proxy_socket_credentials_for_one_are_forgotten)
     auto application = TRY_OR_FAIL(environment.create_application());
     EXPECT(!Core::Environment::has(credentials_variable));
     EXPECT(!WebView::Application::default_session().proxy_credentials().has_value());
+}
+
+TEST_CASE(proxy_socket_or_not_credentials_do_not_stay_in_the_memory_of_the_environment)
+{
+    for (auto has_proxy_socket : { false, true }) {
+        Test::HeadlessTestEnvironment environment { "TestProxySocket"sv };
+        // NB: The environment takes this text itself, rather than a copy, as it has that of the variables that a process
+        //     was started with.
+        auto variable = ByteString::formatted("{}={}", credentials_variable, credentials);
+        Vector<char> text;
+        text.append(variable.characters(), variable.length() + 1);
+        VERIFY(putenv(text.data()) == 0);
+
+        Vector<StringView> arguments;
+        if (has_proxy_socket)
+            arguments.append("--proxy-socket=/nonexistent/proxy.sock"sv);
+        auto application = TRY_OR_FAIL(environment.create_application(arguments));
+        EXPECT(!Core::Environment::has(credentials_variable));
+        EXPECT_EQ(WebView::Application::default_session().proxy_credentials().has_value(), has_proxy_socket);
+
+        auto value = text.span().slice(credentials_variable.length() + 1);
+        EXPECT_EQ(value.size(), credentials.length() + 1);
+        EXPECT(all_of(value, [](char c) { return c == '\0'; }));
+    }
 }
 
 // The browser that runs with the profile reaches the network in its own way, which may not be through this proxy.
