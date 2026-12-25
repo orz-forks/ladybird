@@ -54,8 +54,6 @@ public:
     // The sites this worker asked for the permissions of: at most its top-level site.
     Vector<URL::Origin> const& permission_origins() const { return m_permission_origins; }
     RequestServerSiteBindings& request_server_site_bindings() { return m_request_server_site_bindings; }
-    void remove_blob_url_entries();
-    void release_file_system_handles();
 
     // The process the worker's thread runs in.
     u64 child_id() const { return m_host_child_id; }
@@ -72,9 +70,13 @@ public:
     void forget_inside_settings_of_closing_worker();
     Optional<URL::Origin> const& top_level_origin() const { return m_top_level_origin; }
     bool may_read_local_files() const { return m_may_read_local_files; }
+    // Whether the worker has ended, and its thread awaits the responses to the worker's last requests.
+    bool has_last_requests() const { return m_has_last_requests; }
+
     void keep_script_blob_url_until_script_loads(BlobURLHandle handle) { m_script_blob_url = move(handle); }
 
     virtual void did_close_worker() override;
+    virtual void did_delay_close_for_keepalive_fetches() override;
     virtual void did_close_shared_worker() override;
     virtual void did_set_execution_ready_flag(Optional<URL::URL> creation_url) override;
     virtual void did_finish_loading_worker_script() override;
@@ -126,6 +128,10 @@ private:
 
     virtual void die() override;
 
+    void remove_blob_url_entries();
+    void release_file_system_handles();
+    void release_what_the_worker_held();
+
     ServiceWorkerRegistry* service_worker_registry_of_this_service_worker(StringView message_name);
 
     Optional<HTTP::Cookie::PartitionContext> cookie_partition_context_for(URL::URL const&) const;
@@ -145,6 +151,7 @@ private:
     OwnPtr<CanonicalWorkerEnvironmentSettingsObject> m_inside_settings;
     Optional<URL::Origin> m_top_level_origin;
     bool m_may_read_local_files { false };
+    bool m_has_last_requests { false };
     // Keeps the blob URL entry of the worker's script alive until the script is loaded, so that the owner can
     // revoke the URL right after constructing the worker.
     BlobURLHandle m_script_blob_url;

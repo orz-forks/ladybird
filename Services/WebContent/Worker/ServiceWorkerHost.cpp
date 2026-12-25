@@ -98,6 +98,7 @@ void ServiceWorkerHost::run_closing_steps()
     if (m_global_scope) {
         m_global_scope->clear_map_of_active_timers();
         m_global_scope->forcibly_close_all_event_sources();
+        m_global_scope->make_disappear_all_web_sockets();
         Web::HTML::MessagePort::disentangle_ports_of_environment(Web::HTML::relevant_settings_object(*m_global_scope));
         if (m_settings_object)
             Web::FileAPI::remove_entries_of_environment(*m_settings_object, *m_global_scope->page());

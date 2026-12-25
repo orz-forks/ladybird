@@ -104,6 +104,8 @@ public:
     // A process goes on without pages for as long as it runs a shared worker, as the worker's owners can be anywhere.
     bool hosts_shared_worker(WebContentClient const&) const;
     bool hosts_service_worker(WebContentClient const&) const;
+    // Whether a worker of the process has ended, and its thread awaits the responses to the worker's last requests.
+    bool hosts_worker_with_last_requests(WebContentClient const&) const;
     // Whether the worker's process runs nothing but the worker, so that it can stand in for the worker.
     bool runs_alone_in_its_host(WebWorkerClient const&) const;
 

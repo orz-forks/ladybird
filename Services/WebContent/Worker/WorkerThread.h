@@ -31,6 +31,10 @@ struct StartedDedicatedWorkerThread {
 };
 ErrorOr<StartedDedicatedWorkerThread> start_dedicated_worker_thread(Web::HTML::WorkerAgentOwnerToken, Optional<Web::CompositorContextId> display_tick_context_id);
 
+// Has the calling thread, whose worker has ended, count no longer as one that runs a worker. It may then stay until the
+// worker's last requests have their responses, unless too many threads do already.
+bool stay_for_last_requests();
+
 // Whether the calling thread is one start_worker_thread() started. This can be asked from a signal handler.
 bool is_worker_thread();
 

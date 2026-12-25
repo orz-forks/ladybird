@@ -512,20 +512,25 @@ Optional<PageClient const&> ConnectionFromClient::page(Web::PageId index, Source
 }
 
 // NB: The requests of a process end with it, and the last ones of a page only start as it unloads. So the process stays
-//     for the keepalive fetches of its documents, which outlive them.
-// FIXME: Those of its workers are lost. Each worker has an agent of its own.
+//     for the keepalive fetches of its documents and workers, which outlive them.
 void ConnectionFromClient::close_server()
 {
-    auto& fetch_controller_registry = Web::HTML::surrounding_agent().fetch_controller_registry;
-    if (!fetch_controller_registry.has_unanswered_keepalive_fetch()) {
+    using Web::Fetch::Infrastructure::FetchControllerRegistry;
+    if (!FetchControllerRegistry::any_agent_has_unanswered_keepalive_fetch()) {
         shutdown();
         return;
     }
 
-    // NB: The UI process ends this process if a response takes too long.
-    async_did_delay_close_for_keepalive_fetches();
-    fetch_controller_registry.when_keepalive_fetches_are_answered([this] {
-        shutdown();
+    // NB: The UI process ends this process if a response takes too long. It hears from a worker itself that the worker
+    //     has ended and awaits a response. So one that is stuck in a long builtin does not keep the process for long.
+    auto& fetch_controller_registry = Web::HTML::surrounding_agent().fetch_controller_registry;
+    if (fetch_controller_registry.has_unanswered_keepalive_fetch()) {
+        async_did_delay_close_for_keepalive_fetches();
+        fetch_controller_registry.leave_all_unanswered_keepalive_fetches_behind();
+    }
+    FetchControllerRegistry::lift_time_limits_of_fetches_left_behind();
+    FetchControllerRegistry::when_keepalive_fetches_of_all_agents_are_answered([this] {
+        close_server();
     });
 }
 

@@ -16,6 +16,7 @@
 #include <LibWeb/HTML/EventLoop/EventLoop.h>
 #include <LibWeb/HTML/Scripting/Agent.h>
 #include <LibWeb/HTML/Scripting/Environments.h>
+#include <LibWeb/Loader/ResourceLoader.h>
 #include <LibWeb/Page/Page.h>
 #include <LibWeb/Page/RenderingStats.h>
 #include <LibWeb/Streams/ReadableStream.h>
@@ -77,8 +78,11 @@ void FetchController::finalize()
     end_rendering_pending_operation(this);
     WebDriver::BiDi::network_fetch_finalized(*this);
     Base::finalize();
-    if (m_registry)
-        m_registry->remove({}, m_token);
+    if (!m_registry)
+        return;
+    m_registry->remove({}, m_token);
+    if (m_is_keepalive)
+        m_registry->keepalive_fetch_did_progress();
 }
 
 NonnullRefPtr<FetchParams> FetchController::create_fetch_params(NonnullRefPtr<Request> request, GC::Ref<FetchAlgorithms const> algorithms, NonnullRefPtr<FetchTimingInfo> timing_info, NonnullRefPtr<LoaderConfigSnapshot const> loader_config)
@@ -116,6 +120,19 @@ GC::Ref<FetchAlgorithms const> FetchController::algorithms() const
 GC::Ref<Page> FetchController::page() const
 {
     return settings_object().page();
+}
+
+void FetchController::set_keepalive(bool is_keepalive)
+{
+    m_is_keepalive = is_keepalive;
+    if (m_is_keepalive && m_registry)
+        m_registry->keepalive_fetch_did_progress();
+}
+
+void FetchController::leave_connection_to_others()
+{
+    if (ResourceLoader::is_initialized())
+        ResourceLoader::the().leave_connection_to_others(request()->ensure_redirect_chain_id());
 }
 
 GC::Ref<Streams::ReadableStream> FetchController::create_body_stream() const
@@ -285,6 +302,8 @@ void FetchController::stop_request()
     end_rendering_pending_operation(this);
     VERIFY(!m_control_block->is_ongoing());
     m_awaited_end_of_body.clear();
+    if (m_is_keepalive && m_registry)
+        m_registry->keepalive_fetch_did_progress();
 
     if (auto cancel_steps = exchange(m_handle_fetch_cancel_steps, nullptr))
         cancel_steps->function()(m_serialized_abort_reason);

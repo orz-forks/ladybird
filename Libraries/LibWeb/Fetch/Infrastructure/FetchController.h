@@ -114,7 +114,9 @@ public:
     void retarget(TaskDestination, Engine::BodyIntent);
 
     [[nodiscard]] bool is_keepalive() const { return m_is_keepalive; }
-    void set_keepalive(bool is_keepalive) { m_is_keepalive = is_keepalive; }
+    void set_keepalive(bool);
+    // For a keepalive fetch whose document or worker is gone.
+    void leave_connection_to_others();
 
     [[nodiscard]] bool response_arrived() const { return m_control_block->response_arrived(); }
 

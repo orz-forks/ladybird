@@ -291,6 +291,8 @@ public:
     // on their way.
     bool is_closing() const;
     void close_server_if_unused();
+    virtual void did_delay_close_for_keepalive_fetches() override;
+    void note_origin_of_hosted_environment(URL::Origin const&);
 
     pid_t pid() const { return m_child_identity.pid; }
     u64 child_id() const { return m_child_identity.child_id; }
@@ -307,7 +309,6 @@ private:
 
     virtual Messages::WebContentClient::AllocateCompositorContextIdResponse allocate_compositor_context_id(Web::PageId page_id, Web::PagePresentationRegistration) override;
     virtual void did_destroy_compositor_context(Web::CompositorContextId) override;
-    virtual void did_delay_close_for_keepalive_fetches() override;
     virtual Messages::WebContentClient::DidRequestAllCookiesWebdriverResponse did_request_all_cookies_webdriver(URL::URL, Optional<HTTP::Cookie::PartitionContext>) override;
     virtual Messages::WebContentClient::DidRequestAllCookiesCookiestoreResponse did_request_all_cookies_cookiestore(Web::PageId page_id, Web::HTML::EnvironmentId, URL::URL) override;
     virtual Messages::WebContentClient::DidRequestPermissionSnapshotResponse did_request_permission_snapshot(Web::PageId, Web::HTML::EnvironmentId environment_id) override;
@@ -368,7 +369,7 @@ private:
     RefPtr<BrowsingSession> m_session;
     RequestServerSiteBindings m_request_server_site_bindings;
     bool m_requested_close { false };
-    // When the process began to await the responses to the last requests of its pages.
+    // When the process began to await the responses to the last requests of its pages and workers.
     Optional<MonotonicTime> m_time_of_delayed_close;
     Optional<u64> m_cross_process_id_namespace;
     Optional<Web::HTML::RendererSeed> m_renderer_seed;
@@ -387,7 +388,7 @@ private:
     RefPtr<Extension> m_hosted_extension;
     RefPtr<Extension> m_extension_of_hosted_sandboxed_documents;
     Optional<URL::Origin> m_origin_of_hosted_tabs;
-    Optional<URL::Origin> m_origin_of_last_hosted_document;
+    Optional<URL::Origin> m_origin_of_last_hosted_environment;
     bool m_hosted_tabs_are_origin_keyed { false };
     bool m_has_hosted_more_than_tabs_of_one_origin { false };
     // NB: Such a process takes in more tabs only while the tabs of a site share processes.

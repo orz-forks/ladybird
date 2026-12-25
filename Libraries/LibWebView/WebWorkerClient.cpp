@@ -41,6 +41,11 @@ WebWorkerClient::WebWorkerClient(NonnullOwnPtr<IPC::Transport> transport, Browsi
 
 WebWorkerClient::~WebWorkerClient()
 {
+    release_what_the_worker_held();
+}
+
+void WebWorkerClient::release_what_the_worker_held()
+{
     remove_blob_url_entries();
     release_file_system_handles();
     IndexedDBRegistry::the().remove_owner(*this);
@@ -65,9 +70,7 @@ void WebWorkerClient::did_misbehave(StringView message_name, StringView reason)
 
 void WebWorkerClient::die()
 {
-    remove_blob_url_entries();
-    release_file_system_handles();
-    IndexedDBRegistry::the().remove_owner(*this);
+    release_what_the_worker_held();
     ExtensionWebRequests::requester_did_close(m_resource_requester_id);
     if (auto session = m_session.strong_ref())
         session->service_worker_registry->service_worker_process_did_exit(m_agent_id);
@@ -85,6 +88,15 @@ void WebWorkerClient::did_close_worker()
     forget_inside_settings_of_closing_worker();
     ExtensionWebRequests::requester_did_close(m_resource_requester_id);
     WorkerAgentManager::the().worker_did_close(m_agent_id);
+}
+
+void WebWorkerClient::did_delay_close_for_keepalive_fetches()
+{
+    m_has_last_requests = true;
+    forget_inside_settings_of_closing_worker();
+    release_what_the_worker_held();
+    if (m_host && m_host->has_requested_close())
+        m_host->did_delay_close_for_keepalive_fetches();
 }
 
 void WebWorkerClient::did_close_shared_worker()
@@ -613,6 +625,9 @@ Messages::WebWorkerClient::ConnectToIndexedDbResponse WebWorkerClient::connect_t
 
 void WebWorkerClient::indexed_db_request(u64 client_id, ByteBuffer request)
 {
+    // NB: The connections of the worker closed when it did, but its thread can still clean up after them.
+    if (m_has_last_requests)
+        return;
     if (!IndexedDBRegistry::the().handle_request(*this, client_id, request.bytes()))
         did_misbehave("indexed_db_request"sv, "the request is for another process's client, or doesn't decode"sv);
 }

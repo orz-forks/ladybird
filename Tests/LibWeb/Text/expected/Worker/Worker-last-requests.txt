@@ -1,0 +1,6 @@
+close() releases the lock
+close() leaves the request to follow its redirect
+terminate() releases the lock
+terminate() leaves the request to follow its redirect
+The end of its document releases the lock
+The end of its document leaves the request to follow its redirect

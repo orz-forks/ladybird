@@ -54,10 +54,11 @@ void load_page(WebView::HeadlessWebView& view, URL::URL const& url)
     view.on_load_finish = nullptr;
 }
 
-void open_and_close_page(TestFixture const& fixture, URL::URL const& url)
+void open_and_close_page(TestFixture const& fixture, URL::URL const& url, Function<bool()> may_close = [] { return true; })
 {
     auto view = fixture.create_view();
     load_page(*view, url);
+    spin_until("what the page does before it closes"sv, move(may_close));
     IGNORE_USE_IN_ESCAPING_LAMBDA bool closed = false;
     view->on_close = [&] { closed = true; };
     view->prepare_for_close_without_prompting()();
@@ -76,6 +77,30 @@ struct BeaconServer {
             return Test::PageResponse { .status = "307 Temporary Redirect"sv, .headers = "Location: /destination\r\n"sv, .hold = true };
         return Test::PageResponse { .body = "<!DOCTYPE html><script>onpagehide = () => navigator.sendBeacon('/moved', 'last')</script>"sv };
     } };
+};
+
+// Pages of a worker that sends such a request as soon as it runs, which is on its way as the page closes.
+struct WorkerServer {
+    static constexpr auto page_of_dedicated_worker = "/dedicated"sv;
+    static constexpr auto page_of_shared_worker = "/shared"sv;
+
+    Vector<ByteString> requests;
+    Test::PageServer server { [this](StringView path) {
+        requests.append(path);
+        if (path == page_of_dedicated_worker)
+            return Test::PageResponse { .body = "<!DOCTYPE html><script>new Worker('/worker.js#dedicated')</script>"sv };
+        if (path == page_of_shared_worker)
+            return Test::PageResponse { .body = "<!DOCTYPE html><script>new SharedWorker('/worker.js#shared')</script>"sv };
+        if (path == "/worker.js"sv)
+            return Test::PageResponse { .content_type = "text/javascript"sv, .body = "fetch('/moved-' + location.hash.slice(1), { method: 'POST', keepalive: true, body: 'last' })"sv };
+        if (path == "/moved-dedicated"sv)
+            return Test::PageResponse { .status = "307 Temporary Redirect"sv, .headers = "Location: /destination-dedicated\r\n"sv, .hold = true };
+        if (path == "/moved-shared"sv)
+            return Test::PageResponse { .status = "307 Temporary Redirect"sv, .headers = "Location: /destination-shared\r\n"sv, .hold = true };
+        return Test::PageResponse {};
+    } };
+
+    bool were_requested(StringView path, StringView other_path) const { return requests.contains_slow(path) && requests.contains_slow(other_path); }
 };
 
 size_t number_of(Vector<ByteString> const& paths, StringView wanted)
@@ -222,4 +247,18 @@ TEST_CASE(quitting_browser_sends_last_requests_of_closed_tabs)
     EXPECT(!Core::EventLoop::current().was_exit_requested());
     EXPECT_EQ(Core::EventLoop::current().exec(), 0);
     EXPECT(beacons.requests.contains_slow("/destination"sv));
+}
+
+TEST_CASE(closed_tab_sends_the_last_requests_of_its_workers)
+{
+    TestFixture fixture { "TestClosedTabWorkers"sv };
+    WorkerServer workers;
+    // NB: Two hosts, so that neither process has another page to stay for.
+    open_and_close_page(fixture, workers.server.url("127.0.0.1"sv, WorkerServer::page_of_dedicated_worker), [&] { return workers.requests.contains_slow("/moved-dedicated"sv); });
+    open_and_close_page(fixture, workers.server.url("localhost"sv, WorkerServer::page_of_shared_worker), [&] { return workers.requests.contains_slow("/moved-shared"sv); });
+    // NB: A process that had nothing left to send would be ended by now.
+    (void)Test::spin_until([] { return false; }, AK::Duration::from_milliseconds(5500));
+    EXPECT(!workers.server.held_requests_were_cancelled());
+    workers.server.send_held_responses();
+    spin_until("the redirected requests"sv, [&] { return workers.were_requested("/destination-dedicated"sv, "/destination-shared"sv); });
 }

@@ -15,6 +15,8 @@
 #include <LibWeb/Compositor/CompositorConnection.h>
 #include <LibWeb/ContentSecurityPolicy/BlockingAlgorithms.h>
 #include <LibWeb/DOMURL/DOMURL.h>
+#include <LibWeb/Fetch/Infrastructure/FetchController.h>
+#include <LibWeb/Fetch/Infrastructure/FetchControllerRegistry.h>
 #include <LibWeb/FileAPI/BlobURLStore.h>
 #include <LibWeb/HTML/BroadcastChannel.h>
 #include <LibWeb/HTML/DedicatedWorkerGlobalScope.h>
@@ -35,6 +37,7 @@
 #include <LibWeb/Platform/ImageCodecPlugin.h>
 #include <LibWeb/Platform/RemoteImageCodecPlugin.h>
 #include <LibWeb/ServiceWorker/ServiceWorkerContainer.h>
+#include <LibWeb/WebLocks/AbstractOperations.h>
 #include <LibWeb/WebRTC/RTCRtpScriptTransformer.h>
 #include <LibWeb/WebRTC/RTCTransformEvent.h>
 #include <LibWeb/WebRTC/TransformedAudioSink.h>
@@ -165,6 +168,12 @@ void ConnectionFromClient::close_worker()
 
 void ConnectionFromClient::begin_closing()
 {
+    if (m_worker_has_ended) {
+        // NB: The thread would have ended by now, but for its keepalive fetches. Those end with the Browser.
+        if (m_lost_browser_connection)
+            Core::EventLoop::current().quit(0);
+        return;
+    }
     if (m_worker_host) {
         m_worker_host->terminate();
         return;
@@ -175,6 +184,35 @@ void ConnectionFromClient::begin_closing()
     }
     Web::HTML::request_script_interrupt();
     Web::HTML::current_event_loop().destroy_once_script_has_finished();
+}
+
+// NB: The requests of a thread end with it. So the thread stays for the keepalive fetches of its worker, which outlive
+//     the worker.
+void ConnectionFromClient::end_thread_once_keepalive_fetches_are_answered()
+{
+    auto& fetch_controller_registry = Web::HTML::surrounding_agent().fetch_controller_registry;
+    if (!is_open() || !fetch_controller_registry.has_unanswered_keepalive_fetch() || !stay_for_last_requests()) {
+        Core::EventLoop::current().quit(0);
+        return;
+    }
+
+    // NB: Nothing but those requests may show that the thread is still there. What the Browser keeps for the worker
+    //     goes when it hears of the delay.
+    Web::HTML::request_script_interrupt();
+    if (m_dedicated_worker_thread_link)
+        m_dedicated_worker_thread_link->detach_worker_connection();
+    end_worker();
+    for (auto& controller : fetch_controller_registry.controllers()) {
+        if (!controller->is_keepalive())
+            controller->stop_fetch();
+    }
+    Web::WebLocks::terminate_remaining_locks_and_requests(Web::WebLocks::lock_agent_id());
+
+    async_did_delay_close_for_keepalive_fetches();
+    fetch_controller_registry.leave_all_unanswered_keepalive_fetches_behind();
+    fetch_controller_registry.when_keepalive_fetches_are_answered([] {
+        Core::EventLoop::current().quit(0);
+    });
 }
 
 void ConnectionFromClient::die()
@@ -221,8 +259,11 @@ void ConnectionFromClient::shut_down_agent()
     finish_shutdown();
 }
 
-void ConnectionFromClient::release_agent_state()
+void ConnectionFromClient::end_worker()
 {
+    if (exchange(m_worker_has_ended, true))
+        return;
+
     if (is_open())
         async_did_close_worker();
 
@@ -242,6 +283,12 @@ void ConnectionFromClient::release_agent_state()
 
     m_transformers.clear();
     m_pending_transform_inits.clear();
+}
+
+void ConnectionFromClient::release_agent_state()
+{
+    end_worker();
+
     // The callbacks can hold roots in the heap that goes away next. What still runs before that can make requests.
     m_agent_requests.close();
     m_request_server_died_callback_for_testing = nullptr;
@@ -301,8 +348,8 @@ ConnectionFromClient::ConnectionFromClient(NonnullOwnPtr<IPC::Transport> transpo
     // startup messages and make sync requests on a closed connection.
     set_peer_owns_this_process(true);
 
-    Web::HTML::current_event_loop().set_on_destroyed([] {
-        Core::EventLoop::current().quit(0);
+    Web::HTML::current_event_loop().set_on_destroyed([this] {
+        end_thread_once_keepalive_fetches_are_answered();
     });
 
     // NB: The thread that handles close_worker() may be stuck in script, so that message and the loss of the client have
@@ -357,9 +404,9 @@ Web::Page const& ConnectionFromClient::page() const
 
 void ConnectionFromClient::start_worker(URL::URL url, Web::HTML::WorkerType type, Web::HTML::RequestCredentials credentials, String name, Web::HTML::TransferDataEncoder implicit_port, Web::HTML::SerializedEnvironmentSettingsObject outside_settings, Web::HTML::AgentType agent_type, URL::Origin origin, Web::HTML::EnvironmentId environment_id, bool has_process_to_itself, Optional<Web::ServiceWorker::ServiceWorkerDescriptor> active_service_worker)
 {
-    // Shutting down the agent drains the event queue after the agent state is released, and that can deliver a start
-    // the client sent before the worker was closed. Then there's no page to run the worker in, and nobody waits for it.
-    if (!m_page_host)
+    // The thread handles events after the worker has ended, and one can deliver a start the client sent before the
+    // worker was closed. Then nobody waits for the worker.
+    if (m_worker_has_ended)
         return;
 
     m_worker_host = make_ref_counted<WorkerHost>(move(url), type, move(name));
@@ -382,7 +429,7 @@ void ConnectionFromClient::start_worker(URL::URL url, Web::HTML::WorkerType type
 
 void ConnectionFromClient::start_service_worker(Web::ServiceWorker::ServiceWorkerStartRequest request, IPC::Reply<Web::ServiceWorker::RunServiceWorkerResult, Vector<String>> reply)
 {
-    if (!m_page_host)
+    if (m_worker_has_ended)
         return;
 
     m_service_worker_host = make_ref_counted<ServiceWorkerHost>(move(request), move(reply));

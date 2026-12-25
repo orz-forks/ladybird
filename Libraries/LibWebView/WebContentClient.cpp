@@ -110,10 +110,15 @@ void WebContentClient::close_worker_agent(Web::PageId page_id, Web::HTML::Worker
         WorkerAgentManager::the().close_worker_agent(*this, agent_id, owner_token);
 }
 
+void WebContentClient::note_origin_of_hosted_environment(URL::Origin const& origin)
+{
+    if (!origin.is_opaque() && !origin.is_file_origin())
+        m_origin_of_last_hosted_environment = origin;
+}
+
 void WebContentClient::note_hosted_document(CanonicalDocument const& document)
 {
-    if (auto const& origin = document.origin(); !origin.is_opaque() && !origin.is_file_origin())
-        m_origin_of_last_hosted_document = origin;
+    note_origin_of_hosted_environment(document.origin());
 
     // NB: An about:blank document starts out empty, and its origin is that of a document the process already hosts or
     //     an opaque one that nothing else can script.
@@ -239,10 +244,9 @@ static constexpr auto detached_page_forced_exit_timeout_ms = detached_page_close
 // How long a process whose pages are gone may await the responses to their keepalive fetches. Other browsers give these
 // as long.
 static constexpr auto keepalive_fetches_timeout_ms = 30'000;
-// Each of these fetches occupies a connection, of which a host gets six with HTTP/1.1. If its server never responded, a
-// few closed pages would take all of them, and the site would not load again for as long as their processes wait. So of
-// the processes of a site, only the last ones get all that time. The others get enough for a server that responds, as
-// many can start to wait at once when a window with many tabs closes.
+// If the server of a site never responded, each of its closed pages would leave a process behind for all that time. So
+// of the processes of a site, only the last ones get it. The others get enough for a server that responds, as many can
+// start to wait at once when a window with many tabs closes.
 static constexpr size_t maximum_processes_of_site_with_all_time_for_keepalive_fetches = 2;
 static constexpr auto keepalive_fetches_timeout_of_other_processes_ms = 3'000;
 
@@ -740,6 +744,8 @@ void WebContentClient::close_server_if_unused()
         m_requested_close = true;
         async_close_server();
         Application::process_manager().force_exit_after_timeout(child_id(), close_server_exit_timeout_ms);
+        if (WorkerAgentManager::the().hosts_worker_with_last_requests(*this))
+            did_delay_close_for_keepalive_fetches();
         return;
     }
 
@@ -767,18 +773,18 @@ void WebContentClient::did_delay_close_for_keepalive_fetches()
     Application::process_manager().cancel_forced_exit(child_id());
     Application::process_manager().force_exit_after_timeout(child_id(), keepalive_fetches_timeout_ms);
 
-    if (!m_origin_of_last_hosted_document.has_value())
+    if (!m_origin_of_last_hosted_environment.has_value())
         return;
 
     // NB: The task manager lists a process with the site of its pages, and this one has none any more.
     if (auto process = Application::process_manager().find_child(child_id()); process.has_value())
-        process->set_site_url(URL::Parser::basic_parse(m_origin_of_last_hosted_document->serialize()));
+        process->set_site_url(URL::Parser::basic_parse(m_origin_of_last_hosted_environment->serialize()));
 
     Vector<WebContentClient const*> processes_of_site;
     for_each_client([&](WebContentClient& client) {
         if (!client.is_open() || !client.m_time_of_delayed_close.has_value() || &client.session() != &session())
             return IterationDecision::Continue;
-        if (client.m_origin_of_last_hosted_document.has_value() && client.m_origin_of_last_hosted_document->is_same_site(*m_origin_of_last_hosted_document))
+        if (client.m_origin_of_last_hosted_environment.has_value() && client.m_origin_of_last_hosted_environment->is_same_site(*m_origin_of_last_hosted_environment))
             processes_of_site.append(&client);
         return IterationDecision::Continue;
     });

@@ -54,8 +54,9 @@ void WorkerHost::run_closing_steps()
     // 16. Clear the worker global scope's map of active timers.
     m_worker_global_scope->clear_map_of_active_timers();
 
-    // NB: The connection of an EventSource goes with the worker.
+    // NB: The connections of an EventSource and a WebSocket go with the worker.
     m_worker_global_scope->forcibly_close_all_event_sources();
+    m_worker_global_scope->make_disappear_all_web_sockets();
 
     // 17. Disentangle all the ports in the list of the worker's ports.
     Web::HTML::MessagePort::disentangle_ports_of_environment(Web::HTML::relevant_settings_object(*m_worker_global_scope));

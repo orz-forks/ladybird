@@ -141,6 +141,8 @@ private:
     void run_transform_init(u64 transform_id, Web::HTML::SerializedTransferRecord options_record);
     Web::HTML::DedicatedWorkerGlobalScope* dedicated_worker_global_scope();
     void begin_closing();
+    void end_thread_once_keepalive_fetches_are_answered();
+    void end_worker();
     void release_agent_state();
     void finish_shutdown();
 
@@ -148,6 +150,7 @@ private:
     RefPtr<ServiceWorkerHost> m_service_worker_host;
     Function<void()> m_request_server_died_callback_for_testing;
     bool m_shutdown_finished { false };
+    bool m_worker_has_ended { false };
     bool m_was_told_to_close { false };
     bool m_lost_browser_connection { false };
     NonnullRefPtr<Web::HTML::ScriptAbortHandle> m_script_abort_handle;

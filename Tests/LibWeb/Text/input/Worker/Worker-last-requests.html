@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // A keepalive fetch of a worker that has ended goes on, and follows its redirect. The worker holds nothing else by
+    // then, such as a lock. Its other fetches end with it.
+    asyncTest(async done => {
+        const server = httpTestServer();
+        const workerScript = `
+            onmessage = ({ data: { url, otherURL, lock, closes } }) => {
+                navigator.locks.request(lock, () => {
+                    fetch(otherURL, { mode: "no-cors" });
+                    fetch(url, { method: "POST", mode: "no-cors", keepalive: true, body: "last" });
+                    postMessage("sent");
+                    if (closes)
+                        close();
+                    return new Promise(() => {});
+                });
+            };
+        `;
+        const workerURL = URL.createObjectURL(new Blob([workerScript], { type: "text/javascript" }));
+
+        for (const end of ["close()", "terminate()", "The end of its document"]) {
+            const token = `worker-last-request-${crypto.randomUUID()}`;
+            const destinationURL = await server.createEcho("POST", `/${token}/destination`, {
+                status: 200,
+                body: "",
+            });
+            const lastURL = await server.createEcho("POST", `/${token}/last`, {
+                status: 307,
+                headers: { Location: destinationURL },
+                body: "",
+                wait_for_unblock: token,
+            });
+
+            const otherURL = await server.createEcho("GET", `/${token}/other`, {
+                status: 200,
+                body: "",
+                wait_for_unblock: token,
+            });
+
+            const iframe = document.createElement("iframe");
+            document.body.append(iframe);
+            const worker = new iframe.contentWindow.Worker(workerURL);
+            const sent = new Promise(resolve => (worker.onmessage = resolve));
+            worker.postMessage({ url: lastURL, otherURL, lock: token, closes: end === "close()" });
+            await sent;
+            if (end === "terminate()") worker.terminate();
+            if (end === "The end of its document") iframe.remove();
+
+            await navigator.locks.request(token, () => {});
+            println(`${end} releases the lock`);
+            await server.waitForRequest(lastURL);
+            await fetch(new URL(`/unblock/${token}`, server.baseURL));
+            await server.waitForRequest(destinationURL);
+            println(`${end} leaves the request to follow its redirect`);
+            iframe.remove();
+        }
+        done();
+    });
+</script>

@@ -38,9 +38,23 @@ static thread_local bool s_is_worker_thread { false };
 
 static Atomic<size_t, AK::MemoryOrder::memory_order_relaxed> s_worker_thread_count { 0 };
 
+static thread_local bool s_stays_for_last_requests { false };
+static Atomic<size_t, AK::MemoryOrder::memory_order_relaxed> s_threads_that_stay_for_last_requests { 0 };
+
 bool is_worker_thread()
 {
     return s_is_worker_thread;
+}
+
+bool stay_for_last_requests()
+{
+    if (++s_threads_that_stay_for_last_requests > Web::HTML::maximum_worker_count) {
+        --s_threads_that_stay_for_last_requests;
+        return false;
+    }
+    s_stays_for_last_requests = true;
+    --s_worker_thread_count;
+    return true;
 }
 
 static intptr_t run_worker_thread(IPC::ChannelEnd<WebWorkerServerEndpoint> const& worker_end, Web::HTML::AgentType agent_type, RefPtr<DedicatedWorkerThreadLink> const& dedicated_worker_thread_link)
@@ -87,7 +101,10 @@ static intptr_t run_worker_thread(IPC::ChannelEnd<WebWorkerServerEndpoint> const
         worker_threads().event_loops.remove_first_matching([&](auto const& reference) { return reference.ptr() == event_loop_reference.ptr(); });
     }
 
-    --s_worker_thread_count;
+    if (s_stays_for_last_requests)
+        --s_threads_that_stay_for_last_requests;
+    else
+        --s_worker_thread_count;
     client->shut_down_agent();
     return exit_code;
 }

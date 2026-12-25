@@ -161,6 +161,7 @@ WorkerAgentManager::StartedWorkerAgent WorkerAgentManager::start_worker_agent(We
         if (host_has_only_this_worker) {
             host = TRY(Application::the().launch_web_content_process_without_page(owner_client.session()));
             host->async_start_worker_thread(move(channel.second), request.agent_type);
+            host->note_origin_of_hosted_environment(outside_settings.origin());
         } else {
             worker_end = move(channel.second);
         }
@@ -269,6 +270,9 @@ bool WorkerAgentManager::has_reached_worker_limit(BrowsingSession const& session
     size_t worker_count_of_top_level_site = 0;
     for (auto const& client : m_clients) {
         auto const& worker_top_level_origin = client->top_level_origin();
+        // NB: Such a worker has ended, and only its last requests go on.
+        if (client->has_last_requests())
+            continue;
         if (client->session().ptr() == &session && worker_top_level_origin.has_value() && worker_top_level_origin->is_same_site(*top_level_origin))
             ++worker_count_of_top_level_site;
     }
@@ -472,6 +476,13 @@ bool WorkerAgentManager::hosts_service_worker(WebContentClient const& process) c
     });
 }
 
+bool WorkerAgentManager::hosts_worker_with_last_requests(WebContentClient const& process) const
+{
+    return any_of(m_clients, [&](auto const& client) {
+        return client->has_last_requests() && client->host() == &process;
+    });
+}
+
 bool WorkerAgentManager::runs_alone_in_its_host(WebWorkerClient const& client) const
 {
     auto* host = client.host();
@@ -499,6 +510,7 @@ ErrorOr<WorkerAgentManager::ServiceWorkerAgent> WorkerAgentManager::start_servic
     auto channel = TRY((IPC::create_channel<WebWorkerClientEndpoint, WebWorkerServerEndpoint>()));
     auto host = TRY(Application::the().launch_web_content_process_without_page(session));
     host->async_start_worker_thread(move(channel.second), Web::HTML::AgentType::ServiceWorker);
+    host->note_origin_of_hosted_environment(origin);
 
     auto client_or_error = create_worker_client(channel.first, agent_id, Web::HTML::AgentType::ServiceWorker, *host, [&](RequestServerSiteBindings& bindings) {
         bindings.bind_sites_of_service_worker(origin, *top_level_origin, has_cross_site_ancestor);
@@ -734,7 +746,8 @@ void WorkerAgentManager::post_broadcast_channel_message(Web::HTML::PostedBroadca
 
 void WorkerAgentManager::for_each_request_server_site_bindings(Function<IterationDecision(RequestServerSiteBindings&)> const& callback)
 {
-    for_each_client_with_inside_settings([&](WebWorkerClient& client, auto const&) {
+    // NB: Also those of workers that have ended. Their last requests need their cookies.
+    for_each_client([&](WebWorkerClient& client) {
         return callback(client.request_server_site_bindings());
     });
 }
