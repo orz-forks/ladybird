@@ -537,6 +537,29 @@ fn remove_unusable_candidates(sdp: &str) -> String {
     result
 }
 
+/// Omits the header extensions for RTP stream ids from a remote description that declares no such ids.
+///
+/// webrtc-rs opens the streams that a description declares only once the DTLS handshake is over, and the peer's first
+/// packets may be there before that. It then takes their stream for an unknown one, reads it in search of a stream id,
+/// and closes it if there is none, although a receiver has the same stream open by then. The receiver's track ends with
+/// that. Without these extensions it leaves such streams alone. It would have found nothing: only ids that the
+/// description declares count.
+fn remove_unused_stream_id_extensions(sdp: &str) -> String {
+    const STREAM_ID_EXTENSIONS: [&str; 2] = [
+        "urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id",
+        "urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id",
+    ];
+    if sdp.lines().any(|line| line.starts_with("a=rid:")) {
+        return sdp.to_owned();
+    }
+    let is_unused = |line: &str| {
+        line.strip_prefix("a=extmap:")
+            .and_then(|extension| extension.split_whitespace().nth(1))
+            .is_some_and(|uri| STREAM_ID_EXTENSIONS.contains(&uri))
+    };
+    sdp.split_inclusive('\n').filter(|line| !is_unused(line)).collect()
+}
+
 /// https://www.rfc-editor.org/rfc/rfc3551#section-6
 /// The encoding of a static payload type, which an SDP need not give in an rtpmap line (RFC 8866, section 5.14).
 fn static_payload_type_encoding(payload_type: u8) -> Option<&'static str> {
@@ -1708,7 +1731,8 @@ async fn apply_description(
     let sdp = if is_local {
         sdp
     } else {
-        add_rtpmap_lines_for_static_payload_types(&remove_unusable_candidates(&sdp))
+        let sdp = remove_unused_stream_id_extensions(&remove_unusable_candidates(&sdp));
+        add_rtpmap_lines_for_static_payload_types(&sdp)
     };
     let extracted_candidates = if !is_local {
         extract_candidate_lines(&sdp)
@@ -2247,6 +2271,10 @@ async fn forward_video_track(
     }
 }
 
+#[cfg(test)]
+#[path = "early_media_tests.rs"]
+mod early_media_tests;
+
 #[cfg(all(test, unix))]
 #[path = "proxied_connection_tests.rs"]
 mod proxied_connection_tests;
@@ -2441,7 +2469,7 @@ mod tests {
     }
 
     /// Waits for the service's next message to the renderer, which may be a client event or a synchronous answer.
-    fn receive(renderer: &Transport) -> Result<crate::ipc::ClientMessage, Message> {
+    pub(super) fn receive(renderer: &Transport) -> Result<crate::ipc::ClientMessage, Message> {
         decode(renderer.receive().expect("the service hung up"))
     }
 
@@ -2749,6 +2777,18 @@ mod tests {
             1,
             "peer callbacks must not retain the service"
         );
+    }
+
+    #[test]
+    fn stream_id_extensions_stay_where_there_are_stream_ids() {
+        let sdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid\r\n\
+                   a=extmap:2 urn:ietf:params:rtp-hdrext:sdes:rtp-stream-id\r\n\
+                   a=extmap:3/recvonly urn:ietf:params:rtp-hdrext:sdes:repaired-rtp-stream-id\r\na=mid:0\r\n";
+        let without_extensions = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n\
+                                  a=extmap:1 urn:ietf:params:rtp-hdrext:sdes:mid\r\na=mid:0\r\n";
+        assert_eq!(remove_unused_stream_id_extensions(sdp), without_extensions);
+        let simulcast = format!("{sdp}a=rid:high send\r\na=simulcast:send high\r\n");
+        assert_eq!(remove_unused_stream_id_extensions(&simulcast), simulcast);
     }
 
     #[tokio::test(flavor = "multi_thread")]
