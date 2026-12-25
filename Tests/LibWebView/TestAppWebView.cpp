@@ -78,6 +78,11 @@ private:
             m_response_text = ByteString::formatted("<!DOCTYPE html><title>Frame</title><iframe src=\"{}\"></iframe>", url_of_closed_port("localhost"sv));
             return { .body = m_response_text };
         }
+        // What comes of these depends on the start of their bodies, which cannot be decoded.
+        if (path == "/broken-error"sv)
+            return { .status = "503 Service Unavailable"sv, .headers = "Content-Encoding: gzip\r\n"sv, .body = "not gzip"sv };
+        if (path == "/broken-without-a-type"sv)
+            return { .content_type = ""sv, .headers = "Content-Encoding: gzip\r\n"sv, .body = "not gzip"sv };
         if (path == "/register-worker"sv) {
             return { .body = "<!DOCTYPE html><title>Registering</title><script>navigator.serviceWorker.register('/worker.js')"
                              ".then(() => navigator.serviceWorker.ready).then(() => { document.title = 'Registered'; });</script>"sv };
@@ -583,6 +588,15 @@ void load_failures_are_told(Core::AnonymousBuffer const& theme, TestServer const
     expect_value(*view, "window.length"sv, "1"sv);
     expect_no_failure(*view, page);
     outln("an error page that the network has no part in is not told, nor one in a frame");
+
+    for (auto path : { "/broken-error"sv, "/broken-without-a-type"sv }) {
+        auto url = server.url("127.0.0.1"sv, path);
+        expect_failure(failures_of(path, *view, [&] { view->load_from_browser_ui(url); }), url, Requests::NetworkError::Unknown);
+        expect_url(*view, url);
+        expect_value(*view, "document.body.textContent.includes('network error')"sv, "true"sv);
+    }
+    expect_no_failure(*view, page);
+    outln("a response that breaks off before it says what it is ends as one that never came");
 
     bool failed = false;
     view->on_load_failure = [&](auto const&, auto) { failed = true; };

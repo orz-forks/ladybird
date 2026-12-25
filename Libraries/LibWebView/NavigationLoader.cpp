@@ -358,13 +358,7 @@ void NavigationLoader::process_navigation_response()
             .failed_url = m_result->failed_url.value_or(m_request.history_entry.url),
             .message = error->value_or("Unknown error"_utf16),
         };
-        if (auto view = navigable.top_level_traversable().view(); m_result->network_error.has_value() && navigable.is_top_level_traversable() && view.has_value()) {
-            view->did_fail_to_load(error_page.failed_url, *m_result->network_error);
-            // NB: The embedder may have started another navigation, which canceled this one.
-            if (!m_population_completion_steps || !m_navigable)
-                return;
-        }
-        populate_document(move(error_page), IsNavigationFailure::Yes);
+        populate_error_page_of_failed_request(move(error_page), m_result->network_error);
         return;
     }
     auto blocked = check_whether_the_response_creates_its_document(navigable, navigation_response_violation_reporter(navigable));
@@ -392,6 +386,18 @@ void NavigationLoader::process_navigation_response()
     }
     finish_response_without_body(nullptr);
     complete_population(m_population_page);
+}
+
+// The network error is what the network failed the request with, if it was the network that did.
+void NavigationLoader::populate_error_page_of_failed_request(Web::HTML::NavigationErrorPage error_page, Optional<Requests::NetworkError> network_error)
+{
+    if (auto view = m_navigable->top_level_traversable().view(); network_error.has_value() && m_navigable->is_top_level_traversable() && view.has_value()) {
+        view->did_fail_to_load(error_page.failed_url, *network_error);
+        // NB: The embedder may have started another navigation, which canceled this one.
+        if (!m_population_completion_steps || !m_navigable)
+            return;
+    }
+    populate_document(move(error_page), IsNavigationFailure::Yes);
 }
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#process-a-navigate-url-scheme
@@ -467,7 +473,11 @@ void NavigationLoader::load_document()
             auto self = weak_this.strong_ref();
             if (!self || !self->m_population_completion_steps)
                 return;
-            if (!prefix.has_value() || !self->navigation_response_is_current()) {
+            if (!prefix.has_value()) {
+                self->did_fail_to_read_response_body_prefix(Requests::NetworkError::Unknown);
+                return;
+            }
+            if (!self->navigation_response_is_current()) {
                 self->end_population_before_deciding_response_handling();
                 return;
             }
@@ -486,7 +496,12 @@ void NavigationLoader::load_document()
         auto self = weak_this.strong_ref();
         if (!self || !self->m_population_completion_steps)
             return;
-        if (!prefix.bytes.has_value() || !self->navigation_response_is_current()) {
+        if (!prefix.bytes.has_value()) {
+            // NB: The RequestServer does not say here what the request failed with.
+            self->did_fail_to_read_response_body_prefix(Requests::NetworkError::Unknown);
+            return;
+        }
+        if (!self->navigation_response_is_current()) {
             self->end_population_before_deciding_response_handling();
             return;
         }
@@ -495,20 +510,48 @@ void NavigationLoader::load_document()
     });
     prefix->when_rejected([weak_this = make_weak_ptr()](Error&) {
         if (auto self = weak_this.strong_ref(); self && self->m_population_completion_steps)
-            self->end_population_before_deciding_response_handling();
+            self->did_fail_to_read_response_body_prefix(Requests::NetworkError::RequestServerDied);
     });
+}
+
+// AD-HOC: The specification has a document load whatever came of the body before it broke off. Without its start, nobody
+//         can tell which kind of document that is, so the user gets an error page as for a request without a response.
+void NavigationLoader::did_fail_to_read_response_body_prefix(Requests::NetworkError error)
+{
+    if (!navigation_response_is_current()) {
+        end_population_before_deciding_response_handling();
+        return;
+    }
+    NonnullRefPtr protector = *this;
+    auto& params = m_result->navigation_params.get<NavigationParams>();
+    auto message = Requests::network_error_to_string(error);
+    Web::HTML::NavigationErrorPage error_page {
+        .failed_url = params.response->url().value(),
+        .message = Utf16String::from_utf8(message),
+    };
+    report_unadopted_request_as_failed_to_devtools(error);
+    report_webdriver_bidi_response_end(message);
+    release_response_body();
+    params.response_body = Empty {};
+    params.service_worker_response_body = nullptr;
+    populate_error_page_of_failed_request(move(error_page), error);
 }
 
 void NavigationLoader::end_population_before_deciding_response_handling()
 {
-    // NB: No process adopts the body, so none reports the request's end to DevTools.
+    report_unadopted_request_as_failed_to_devtools(Requests::NetworkError::Unknown);
+    complete_population(nullptr);
+}
+
+// NB: No process adopts the body, so none reports the request's end to DevTools.
+void NavigationLoader::report_unadopted_request_as_failed_to_devtools(Requests::NetworkError error)
+{
     auto const* body_handle = response_body_handle();
     auto view = m_navigable ? m_navigable->top_level_traversable().view() : Optional<ViewImplementation&> {};
-    if (body_handle && body_handle->devtools_request_id.has_value() && view.has_value()) {
-        Web::Fetch::Engine::Event::TransportActivity::RequestFinished finished { .total_size = 0, .timing_info = {}, .network_error = Requests::NetworkError::Unknown };
-        view->did_receive_network_activity(*body_handle->devtools_request_id, { .request_id = {}, .activity = move(finished) });
-    }
-    complete_population(nullptr);
+    if (!body_handle || !body_handle->devtools_request_id.has_value() || !view.has_value())
+        return;
+    Web::Fetch::Engine::Event::TransportActivity::RequestFinished finished { .total_size = 0, .timing_info = {}, .network_error = error };
+    view->did_receive_network_activity(*body_handle->devtools_request_id, { .request_id = {}, .activity = move(finished) });
 }
 
 void NavigationLoader::did_decide_response_handling(Web::HTML::NavigationResponseHandling handling, Requests::RequestTimingInfo const* empty_body_timing)

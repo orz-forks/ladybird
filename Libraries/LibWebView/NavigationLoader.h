@@ -144,7 +144,10 @@ private:
     Variant<Web::HTML::NavigationResponseHandling, ResponseBodyBytesToRead> document_loading_result(Optional<ReadonlyBytes> resource_header) const;
     void load_document();
     void populate_document(Web::HTML::NavigationDocumentContent, IsNavigationFailure);
+    void populate_error_page_of_failed_request(Web::HTML::NavigationErrorPage, Optional<Requests::NetworkError>);
+    void did_fail_to_read_response_body_prefix(Requests::NetworkError);
     void end_population_before_deciding_response_handling();
+    void report_unadopted_request_as_failed_to_devtools(Requests::NetworkError);
     void did_decide_response_handling(Web::HTML::NavigationResponseHandling, Requests::RequestTimingInfo const* = nullptr);
     NavigationParams create_navigation_params_for_inline_content(URL::URL const&, Web::HTML::SandboxingFlagSet) const;
     void did_acquire(bool succeeded);
