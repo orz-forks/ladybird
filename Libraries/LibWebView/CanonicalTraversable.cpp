@@ -3124,6 +3124,10 @@ void CanonicalTraversable::abandon_history_operations()
         return operation->is_close() && !operation->queue_promise;
     });
     while (finish_a_running_history_operation()) { }
+
+    // NB: A step sets the current entry before its document is there, which a later step to that entry would see as no
+    //     change. The tab would then stay without a document.
+    set_current_session_history_entry(active_session_history_entry());
 }
 
 bool CanonicalTraversable::finish_a_running_history_operation()

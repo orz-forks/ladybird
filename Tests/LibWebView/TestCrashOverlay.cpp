@@ -11,6 +11,7 @@
 #include <AK/String.h>
 #include <LibCore/ArgsParser.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/System.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
@@ -20,6 +21,7 @@
 #include <LibWebView/Utilities.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
+#include <signal.h>
 #include <stdlib.h>
 
 namespace {
@@ -355,4 +357,38 @@ TEST_CASE(crash_discards_pending_child_shortcut)
     Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
     EXPECT(!child_page->is_open());
     EXPECT_EQ(callbacks, 0u);
+}
+
+// The page that is left takes its process down as it goes, when the history is at the next entry already.
+TEST_CASE(crash_overlay_goes_back_where_a_crash_cut_that_short)
+{
+    Test::HeadlessTestEnvironment environment { "CutShortTraversal"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    Test::PageServer server { [](StringView path) {
+        return Test::PageResponse { .body = path == "/last"sv ? "<title>/last</title><script>onpagehide = () => { document.title = 'leaving'; while (true); };</script>"sv : "<title>/earlier</title>"sv };
+    } };
+    auto load = [&](StringView path) {
+        auto url = server.url("127.0.0.1"sv, path);
+        bool loaded = false;
+        view->on_load_finish = [&](auto const& finished) { loaded |= finished == url; };
+        view->load_from_browser_ui(url);
+        EXPECT(Test::spin_until([&] { return loaded; }));
+        view->on_load_finish = nullptr;
+        return url;
+    };
+    load("/first"sv);
+    auto second = load("/second"sv);
+    load("/last"sv);
+
+    view->traverse_the_history_by_delta(-1);
+    EXPECT(Test::spin_until([&] { return view->title() == "leaving"sv; }));
+    MUST(Core::System::kill(view->page().client().pid(), SIGKILL));
+    EXPECT(Test::spin_until([&] { return view->crash_overlay_active(); }));
+
+    view->traverse_the_history_by_delta(-1);
+    EXPECT(Test::spin_until([&] { return view->title() == "/earlier"sv && !view->is_loading(); }));
+    EXPECT_EQ(view->url(), second);
 }
