@@ -349,6 +349,9 @@ fn parse_frame(bytes: &[u8]) -> io::Result<Option<Frame<'_>>> {
 
 /// The names of a peer connection's ICE servers, each with an address that stands for it. webrtc-rs only knows
 /// addresses, and it is up to the proxy where a name is looked up.
+///
+/// NB: These addresses stay in this process. ICE answers whoever checks a connection with the address that the check
+///     came from, so the proxy has to give us the address of a server that does so, and not its name.
 #[derive(Debug, Default)]
 struct Names(Vec<String>);
 
