@@ -453,8 +453,9 @@ async fn a_socket_sends_what_is_queued_as_it_closes() {
         let still_there = is_closed.then_some(socket);
         if let Some(socket) = &still_there {
             socket.close().await.unwrap();
-            let error = socket.send_to(b"late", address("192.0.2.1:1").into()).await;
-            assert_eq!(error, Err(util::Error::ErrUseClosedNetworkConn));
+            // This goes nowhere, but that is no error.
+            let late = socket.send_to(b"late", address("192.0.2.1:1").into()).await;
+            assert_eq!(late, Ok(4));
         }
         let data = read_frames(&mut proxy).await.into_iter().map(|(_, data)| data);
         assert_eq!(

@@ -12,7 +12,13 @@ use std::sync::atomic::AtomicUsize;
 
 use async_trait::async_trait;
 use libipc_rust::EndpointMessage;
+use webrtc::api::APIBuilder;
+use webrtc::api::setting_engine::SettingEngine;
+use webrtc::ice::mdns::MulticastDnsMode;
+use webrtc::ice::network_type::NetworkType;
+use webrtc::ice_transport::ice_connection_state::RTCIceConnectionState;
 use webrtc::mdns;
+use webrtc::peer_connection::offer_answer_options::RTCOfferOptions;
 use webrtc::util::vnet::net::{Net, SocketProvider};
 use webrtc::util::{self, Conn};
 
@@ -189,6 +195,25 @@ impl End {
         let helper = Helper::new(proxy, user);
         let pc = helper.create(1, configuration).await;
         Self { helper, pc }
+    }
+
+    /// Doesn't come from the service, so that it takes seconds and not half a minute until it gives a connection up.
+    async fn that_soon_gives_up(proxy: &FakeProxy, user: &str) -> Self {
+        let helper = Helper::new(proxy, user);
+        let local_addresses = helper.proxy.local_addresses().await.unwrap();
+        let sockets = ProxySockets::new(helper.proxy.clone(), local_addresses, &mut Vec::new());
+        let mut settings = SettingEngine::default();
+        settings.set_vnet(Some(Arc::new(Net::Custom(sockets))));
+        settings.set_network_types(vec![NetworkType::Udp4]);
+        settings.set_ice_multicast_dns_mode(MulticastDnsMode::Disabled);
+        let (disconnected, failed) = (Duration::from_secs(1), Duration::from_secs(1));
+        settings.set_ice_timeouts(Some(disconnected), Some(failed), Some(Duration::from_millis(100)));
+        let api = APIBuilder::new().with_setting_engine(settings).build();
+        let pc = api.new_peer_connection(RTCConfiguration::default()).await.unwrap();
+        Self {
+            helper,
+            pc: Arc::new(pc),
+        }
     }
 
     async fn close(self) {
@@ -381,6 +406,49 @@ async fn a_new_route_ends_every_socket() {
     let offer = caller.helper.offer(&pc).await;
     assert_eq!(shown(&offer), [candidate("host", "NAME.local")]);
     assert!(!proxy.seen("here")[seen_before..].contains(&Seen::Multicast));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restart_of_ice_brings_the_data_channels_back() {
+    let proxy = FakeProxy::start(&[("here", Route::Direct(HERE))]);
+    let caller = End::that_soon_gives_up(&proxy, "here").await;
+    let callee = End::that_soon_gives_up(&proxy, "here").await;
+    call(&proxy, &caller, &callee, [0, 0]).await;
+
+    proxy.set_route("here", Route::Off);
+    for end in [&caller, &callee] {
+        soon(async {
+            while end.pc.ice_connection_state() != RTCIceConnectionState::Failed {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+    }
+
+    // ICE has closed its sockets by now. SCTP would end for good at an error in sending, so it gets the time to send.
+    let (sender, mut said) = mpsc::unbounded_channel();
+    let channel = caller.pc.create_data_channel("more", None).await.unwrap();
+    channel.on_message(Box::new(move |message| {
+        let _ = sender.send(message.data);
+        Box::pin(async {})
+    }));
+    channel.send_text("still there?").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    proxy.set_route("here", Route::Direct(HERE));
+    let restart = RTCOfferOptions {
+        ice_restart: true,
+        ..Default::default()
+    };
+    let offer = caller.pc.create_offer(Some(restart)).await.unwrap();
+    let offer = soon(describe(&caller.pc, offer)).await;
+    callee.pc.set_remote_description(offer).await.unwrap();
+    let answer = callee.pc.create_answer(None).await.unwrap();
+    let answer = soon(describe(&callee.pc, answer)).await;
+    caller.pc.set_remote_description(answer).await.unwrap();
+    assert_eq!(soon(said.recv()).await.unwrap(), "and back");
+    caller.pc.close().await.unwrap();
+    callee.pc.close().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

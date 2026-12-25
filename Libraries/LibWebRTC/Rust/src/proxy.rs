@@ -502,6 +502,10 @@ impl Conn for FramedSocket {
 
     /// Never waits. A datagram that there is no room for is lost, and so is every one after the end of the connection:
     /// that ICE hears nothing any more is what tells it.
+    ///
+    /// NB: This holds after `close()` as well. ICE closes its sockets when it has failed, but still sends to its last
+    ///     peer with them. SCTP would take an error for the end of its association, and then no restart of ICE could
+    ///     bring the data channels back.
     async fn send_to(&self, data: &[u8], target: SocketAddr) -> util::Result<usize> {
         let SocketAddr::V4(target) = target else {
             return Err(util::Error::ErrAddrNotUdpAddr);
@@ -513,9 +517,9 @@ impl Conn for FramedSocket {
             Some(name) => Peer::Name(name, target.port()),
             None => Peer::Address(target),
         };
-        let outgoing = lock(&self.outgoing);
-        let outgoing = outgoing.as_ref().ok_or(util::Error::ErrUseClosedNetworkConn)?;
-        if let Ok(room) = outgoing.try_reserve() {
+        if let Some(outgoing) = &*lock(&self.outgoing)
+            && let Ok(room) = outgoing.try_reserve()
+        {
             room.send(encode_frame(peer, data));
         }
         Ok(data.len())
