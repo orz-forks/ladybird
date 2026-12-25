@@ -19,14 +19,18 @@ mod rust_demangle;
 #[path = "../../../Libraries/RustPanic.rs"]
 mod rust_panic;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use ladybird_webrtc::ipc::Transport;
 use ladybird_webrtc::service::{self, NetworkAccess};
 use std::time::Duration;
 
+// The values of WebRTCClient::NetworkAccess, which the C++ side passes.
+const NETWORK_ACCESS_DENIED: u8 = 0;
+const NETWORK_ACCESS_ALLOWED: u8 = 1;
+const NETWORK_ACCESS_THROUGH_PROXY_SOCKET: u8 = 2;
+
 #[cfg(all(unix, not(target_vendor = "apple")))]
 fn take_over_transport(_: &str, startup_socket: i32) -> Result<Transport> {
-    use anyhow::anyhow;
     use std::os::fd::FromRawFd;
     use std::os::unix::net::UnixStream;
 
@@ -40,7 +44,6 @@ fn take_over_transport(_: &str, startup_socket: i32) -> Result<Transport> {
 
 #[cfg(windows)]
 fn take_over_transport(_: &str, _: i32) -> Result<Transport> {
-    use anyhow::anyhow;
     use libipc_rust::transport_windows::OwnedDescriptor;
     use std::os::windows::io::{FromRawHandle, OwnedHandle, RawHandle};
 
@@ -59,7 +62,7 @@ fn take_over_transport(_: &str, _: i32) -> Result<Transport> {
 
 #[cfg(target_vendor = "apple")]
 fn take_over_transport(server_name: &str, _: i32) -> Result<Transport> {
-    use anyhow::{Context, anyhow};
+    use anyhow::Context;
     use libipc_rust::mach;
 
     if server_name.is_empty() {
@@ -71,6 +74,36 @@ fn take_over_transport(server_name: &str, _: i32) -> Result<Transport> {
         mach::bootstrap_transport_from_server_port(&server_port, mach::DEFAULT_BOOTSTRAP_REPLY_TIMEOUT_IN_MILLISECONDS)
             .context("bootstrapping the transport")?;
     Ok(Transport::new(receive_right, send_right)?)
+}
+
+#[cfg(unix)]
+fn network_access_through_proxy(socket: &[u8], credentials: &[u8]) -> Result<NetworkAccess> {
+    use ladybird_webrtc::proxy::ProxyClient;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    if socket.is_empty() {
+        return Err(anyhow!("the path of the proxy's socket is empty"));
+    }
+    // NB: None of these errors may show the credentials, as they end up in a log.
+    let credentials = std::str::from_utf8(credentials).map_err(|_| anyhow!("the proxy's credentials are not UTF-8"))?;
+    let client = ProxyClient::new(OsStr::from_bytes(socket).into(), credentials)?;
+    Ok(NetworkAccess::ThroughProxy(client))
+}
+
+#[cfg(not(unix))]
+fn network_access_through_proxy(_: &[u8], _: &[u8]) -> Result<NetworkAccess> {
+    Err(anyhow!("this system has no UNIX sockets to reach a proxy through"))
+}
+
+/// Any doubt is an error. Another way onto the network could show the address that a proxy is there to hide.
+fn network_access_from_ffi(value: u8, proxy_socket: &[u8], proxy_credentials: &[u8]) -> Result<NetworkAccess> {
+    match value {
+        NETWORK_ACCESS_DENIED => Ok(NetworkAccess::Denied),
+        NETWORK_ACCESS_ALLOWED => Ok(NetworkAccess::Allowed),
+        NETWORK_ACCESS_THROUGH_PROXY_SOCKET => network_access_through_proxy(proxy_socket, proxy_credentials),
+        _ => Err(anyhow!("there is no network access of kind {value}")),
+    }
 }
 
 fn run(mach_server_name: &str, startup_socket: i32, network_access: NetworkAccess) -> Result<()> {
@@ -93,26 +126,21 @@ fn run(mach_server_name: &str, startup_socket: i32, network_access: NetworkAcces
 /// Runs the service until its client goes away, returning the process exit code.
 ///
 /// # Safety
-/// `mach_server_name` must point to `mach_server_name_length` readable bytes, or be null with a length of zero.
 /// `startup_socket` must be a socket that nothing else in this process owns, or -1.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn webrtc_client_run(
-    mach_server_name: *const u8,
-    mach_server_name_length: usize,
+    mach_server_name: ak::Span<'_, u8>,
     startup_socket: i32,
-    network_access_allowed: bool,
+    network_access: u8,
+    proxy_socket: ak::Span<'_, u8>,
+    proxy_credentials: ak::Span<'_, u8>,
 ) -> i32 {
-    // SAFETY: The caller promises that the bytes are readable. They come from the command line, so they are UTF-8 in
-    //         practice; anything else is no server name.
-    let bytes = unsafe { ak::slice_from_raw_parts(mach_server_name, mach_server_name_length) };
-    let mach_server_name = std::str::from_utf8(bytes).unwrap_or("");
+    // The name comes from the command line, so it is UTF-8 in practice; anything else is no server name.
+    let mach_server_name = std::str::from_utf8(mach_server_name.as_slice()).unwrap_or("");
 
-    let network_access = if network_access_allowed {
-        NetworkAccess::Allowed
-    } else {
-        NetworkAccess::Denied
-    };
-    match run(mach_server_name, startup_socket, network_access) {
+    let result = network_access_from_ffi(network_access, proxy_socket.as_slice(), proxy_credentials.as_slice())
+        .and_then(|network_access| run(mach_server_name, startup_socket, network_access));
+    match result {
         Ok(()) => 0,
         Err(error) => {
             ak::warnln!("WebRTCClient: {error:#}");

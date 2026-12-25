@@ -160,6 +160,16 @@ TEST_CASE(webrtc_client_exchanges_datagrams_or_nothing)
     EXPECT(policy_without_network.network_access == NetworkAccess::Denied);
 }
 
+TEST_CASE(webrtc_client_behind_the_proxy_is_denied_the_network)
+{
+    auto policy = WebRTCClient::sandbox_policy(WebRTCClient::NetworkAccess::ThroughProxySocket);
+    EXPECT_EQ(policy.name, "webrtc"sv);
+    EXPECT(policy.paths.is_empty());
+    EXPECT(policy.network_access == NetworkAccess::Denied);
+    EXPECT(policy.system_services == SystemService::None);
+    EXPECT(policy.child_executables.is_empty());
+}
+
 TEST_CASE(renderer_reads_its_resources_and_reaches_no_network)
 {
     auto policy = RendererSandbox::sandbox_policy("/resources"sv);

@@ -10,8 +10,8 @@
 
 namespace RequestServer {
 
-// The socket the sandboxed RequestServer reaches the proxy through. Nothing listens there: the Browser's connect broker
-// knows the name and connects the socket to the proxy.
+// The socket the sandboxed RequestServer reaches the proxy through, and the WebRTCClient as well. Nothing listens there:
+// the Browser's connect broker knows the name and connects the socket to the proxy.
 static constexpr StringView brokered_proxy_socket_path = "/ladybird/proxy"sv;
 
 }

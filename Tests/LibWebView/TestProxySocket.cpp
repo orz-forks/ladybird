@@ -12,6 +12,7 @@
 #include <AK/Atomic.h>
 #include <AK/Base64.h>
 #include <AK/HashTable.h>
+#include <AK/JsonArray.h>
 #include <AK/JsonValue.h>
 #include <AK/MutexProtected.h>
 #include <AK/OwnPtr.h>
@@ -22,6 +23,9 @@
 #include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibCore/HelperProcessNames.h>
+#include <LibCore/InheritedHandles.h>
+#include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibCore/Timer.h>
 #include <LibFetch/Loader/LoaderConfig.h>
@@ -49,10 +53,13 @@
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/SessionSettings.h>
 #include <LibWebView/Settings.h>
+#include <fcntl.h>
 #include <stdlib.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
-// With a proxy socket, every request goes through it, and the RequestServer reaches nothing else.
+// With a proxy socket, every request and every call goes through it. Neither the RequestServer nor the WebRTCClient
+// reaches anything else.
 
 namespace {
 
@@ -70,13 +77,14 @@ ByteString write_certificate(Test::HeadlessTestEnvironment const& environment)
 
 // The browser, started with the socket of a proxy that leads to an origin it trusts.
 struct ProxiedBrowser {
-    explicit ProxiedBrowser(Test::ServesHttp3 serves_http3 = Test::ServesHttp3::No)
+    explicit ProxiedBrowser(Test::ServesHttp3 serves_http3 = Test::ServesHttp3::No, Vector<StringView> const& other_arguments = {})
         : origin(serves_http3)
     {
         MUST(Core::Environment::set(credentials_variable, credentials, Core::Environment::Overwrite::Yes));
         proxy_argument = ByteString::formatted("--proxy-socket={}", proxy.path());
         certificate_argument = write_certificate(environment);
-        Array arguments { proxy_argument.view(), certificate_argument.view() };
+        Vector arguments { proxy_argument.view(), certificate_argument.view() };
+        arguments.extend(other_arguments);
         application = MUST(environment.create_application(arguments));
     }
 
@@ -442,6 +450,125 @@ bool has_ip_socket(pid_t pid)
     auto sockets = socket_inodes_of(pid);
     auto ip_sockets = ip_socket_inodes();
     return any_of(sockets, [&](u64 inode) { return ip_sockets.contains(inode); });
+}
+
+// A page that makes peer connections.
+class CallingPage {
+    AK_MAKE_NONCOPYABLE(CallingPage);
+    AK_MAKE_NONMOVABLE(CallingPage);
+
+public:
+    explicit CallingPage(WebView::BrowsingSession& session)
+        : m_view(Test::create_view_in_session(session))
+    {
+        m_view->on_title_change = [this](Utf16String const& title) { m_title = title; };
+        m_view->load_html("<!DOCTYPE html><title>loaded</title>"sv);
+        EXPECT(Test::spin_until([&] { return m_title == "loaded"sv; }));
+    }
+
+    struct Gathered {
+        Vector<ByteString> candidates;
+        // All that the page can read of them: the candidates themselves, the session description and the statistics.
+        ByteString everything;
+    };
+
+    // Returns the name of the exception that comes of it, or nothing.
+    ByteString make_connection()
+    {
+        m_title = {};
+        m_view->run_javascript(R"js(
+            try {
+                new RTCPeerConnection();
+                document.title = "made";
+            } catch (exception) {
+                document.title = exception.name;
+            }
+        )js"_string);
+        EXPECT(Test::spin_until([&] { return !m_title.is_empty(); }));
+        return m_title == "made"sv ? ByteString {} : m_title.to_byte_string();
+    }
+
+    // Makes a connection, which stays, and waits until it has all of its candidates.
+    Gathered gather_candidates()
+    {
+        m_title = {};
+        m_view->run_javascript(R"js(
+            (async () => {
+                const connection = new RTCPeerConnection();
+                globalThis.connections = [...(globalThis.connections ?? []), connection];
+                connection.onconnectionstatechange = () => {
+                    document.title = connection.connectionState;
+                };
+                const candidates = [];
+                connection.onicecandidate = event => {
+                    if (event.candidate && event.candidate.candidate !== "")
+                        candidates.push(event.candidate.candidate);
+                };
+                const gathered = new Promise(resolve => {
+                    connection.onicegatheringstatechange = () => {
+                        if (connection.iceGatheringState === "complete")
+                            resolve();
+                    };
+                });
+                connection.createDataChannel("channel");
+                await connection.setLocalDescription();
+                await gathered;
+                const statistics = [...(await connection.getStats()).values()];
+                document.title = JSON.stringify([candidates, connection.localDescription.sdp, statistics]);
+            })();
+        )js"_string);
+        EXPECT(Test::spin_until([&] { return m_title.starts_with(u"["sv); }));
+
+        Gathered gathered { .candidates = {}, .everything = m_title.to_byte_string() };
+        auto json = JsonValue::from_string(gathered.everything);
+        if (json.is_error()) {
+            FAIL(ByteString::formatted("The page says '{}'", gathered.everything));
+            return gathered;
+        }
+        json.value().as_array().at(0).as_array().for_each([&](JsonValue const& candidate) {
+            gathered.candidates.append(candidate.as_string().to_byte_string());
+        });
+        return gathered;
+    }
+
+    // The processes that have the page's connections.
+    Vector<pid_t> helpers() const
+    {
+        Vector<pid_t> helpers;
+        WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
+            if (process.type() == WebView::ProcessType::WebRTCClient && process.owner_child_id() == m_view->page().client().child_id())
+                helpers.append(process.pid());
+        });
+        return helpers;
+    }
+
+private:
+    Utf16String m_title;
+    NonnullOwnPtr<WebView::HeadlessWebView> m_view;
+};
+
+Vector<ByteString> arguments_of(pid_t pid)
+{
+    return read_file(ByteString::formatted("/proc/{}/cmdline", pid)).split('\0');
+}
+
+// The page of a proxied session may see that there is an address, but not which.
+void expect_only_a_name(CallingPage::Gathered const& gathered)
+{
+    EXPECT_EQ(gathered.candidates.size(), 1u);
+    for (auto const& candidate : gathered.candidates) {
+        // https://www.rfc-editor.org/rfc/rfc8839#section-5.1
+        // candidate:<foundation> <component> <transport> <priority> <address> <port> typ <type>
+        auto fields = candidate.split(' ');
+        EXPECT(fields.size() >= 8);
+        if (fields.size() >= 8) {
+            EXPECT(fields[4].ends_with(".local"sv));
+            EXPECT_EQ(fields[7], "host"sv);
+        }
+    }
+    // NB: These are the addresses that the proxy makes up, and that the helper has stand for the names of servers.
+    EXPECT(!gathered.everything.contains("198.18."sv));
+    EXPECT(!gathered.everything.contains("198.19."sv));
 }
 
 }
@@ -1166,44 +1293,134 @@ TEST_CASE(proxy_socket_leaves_a_finished_request_of_a_closed_udp_tunnel_alone)
     }
 }
 
-// None of WebRTC goes through the proxy, so a page that makes a peer connection finds no way to a peer.
-TEST_CASE(proxy_socket_keeps_webrtc_off_the_network)
+TEST_CASE(proxy_socket_carries_webrtc)
+{
+    for (auto is_sandboxed : { true, false }) {
+        ProxiedBrowser browser { Test::ServesHttp3::No, is_sandboxed ? Vector<StringView> {} : Vector { "--disable-sandbox"sv } };
+        auto main_credentials = HTTP::ProxyCredentials::parse(credentials).release_value();
+
+        CallingPage page { WebView::Application::default_session() };
+        expect_only_a_name(page.gather_candidates());
+        Vector<Test::TestProxy::Call> expected_calls {
+            { main_credentials.username, main_credentials.password, Test::TestProxy::Command::ListInterfaces },
+            { main_credentials.username, main_credentials.password, Test::TestProxy::Command::Udp },
+        };
+        EXPECT(browser.proxy.calls() == expected_calls);
+
+        // The connection is still there, so this is what the helper has while it is in use.
+        auto helpers = page.helpers();
+        EXPECT_EQ(helpers.size(), 1u);
+        for (auto pid : helpers) {
+            EXPECT(!has_ip_socket(pid));
+            // NB: The process inherits the filters that the test runs under, in a container for one.
+            if (is_sandboxed)
+                EXPECT(seccomp_filter_count_of(pid) > seccomp_filter_count_of(getpid()));
+
+            auto arguments = arguments_of(pid);
+            EXPECT(arguments.contains_slow("--proxy-socket"sv));
+            EXPECT(arguments.contains_slow(is_sandboxed ? "/ladybird/proxy"sv : browser.proxy.path().view()));
+            EXPECT_EQ(arguments.contains_slow("--connect-broker-fd"sv), is_sandboxed);
+            EXPECT(!arguments.contains_slow("--disable-network"sv));
+
+            for (auto file : { "cmdline"sv, "environ"sv })
+                EXPECT(!read_file(ByteString::formatted("/proc/{}/{}", pid, file)).contains(main_credentials.password));
+        }
+    }
+}
+
+TEST_CASE(proxy_socket_without_credentials_keeps_webrtc_off_the_network)
 {
     ProxiedBrowser browser;
 
-    auto view = Test::create_view();
-    Utf16String title;
-    view->on_title_change = [&](Utf16String const& new_title) { title = new_title; };
-    view->load_html("<!DOCTYPE html><title>loaded</title>"sv);
-    EXPECT(Test::spin_until([&] { return title == "loaded"sv; }));
+    // The browser was started with credentials for the ordinary session alone.
+    auto container = WebView::Application::session_for_container("work"_string);
+    CallingPage page { *container };
+    EXPECT(page.gather_candidates().candidates.is_empty());
 
-    view->run_javascript(R"js(
-        const connection = new RTCPeerConnection();
-        let candidates = 0;
-        connection.onicecandidate = event => {
-            if (event.candidate && event.candidate.candidate !== "")
-                ++candidates;
-        };
-        connection.onicegatheringstatechange = () => {
-            if (connection.iceGatheringState === "complete")
-                document.title = `${candidates} candidates`;
-        };
-        connection.createDataChannel("channel");
-        connection.setLocalDescription();
-    )js"_string);
-    EXPECT(Test::spin_until([&] { return title.ends_with(u"candidates"sv); }));
-    EXPECT_EQ(title, "0 candidates"sv);
-
-    Vector<pid_t> helpers;
-    WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
-        if (process.type() == WebView::ProcessType::WebRTCClient)
-            helpers.append(process.pid());
-    });
+    auto helpers = page.helpers();
     EXPECT_EQ(helpers.size(), 1u);
     for (auto pid : helpers) {
         // NB: This has the helper enter a sandbox in which it can make no socket.
-        auto arguments = read_file(ByteString::formatted("/proc/{}/cmdline", pid)).split('\0');
+        auto arguments = arguments_of(pid);
         EXPECT(arguments.contains_slow("--disable-network"sv));
+        // Neither does it get anything that would lead to the proxy.
+        EXPECT(!arguments.contains_slow("--proxy-socket"sv));
+        EXPECT(!arguments.contains_slow("--connect-broker-fd"sv));
         EXPECT(!has_ip_socket(pid));
     }
+
+    // The proxy takes connections in the order they were made, so it would have seen one of the container's by the time
+    // this page has its candidates.
+    CallingPage page_of_main_session { WebView::Application::default_session() };
+    expect_only_a_name(page_of_main_session.gather_candidates());
+    for (auto const& call : browser.proxy.calls())
+        EXPECT_EQ(call.username, "_main"sv);
+}
+
+TEST_CASE(proxy_socket_webrtc_of_a_session_uses_its_login)
+{
+    ProxiedBrowser browser;
+    browser.application->set_container_settings("work"_string, { .proxy_credentials = HTTP::ProxyCredentials { "work", "01ab" } });
+
+    auto private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto container = WebView::Application::session_for_container("work"_string);
+    for (auto* session : { &WebView::Application::default_session(), private_session.ptr(), container.ptr() }) {
+        auto expected = session == container.ptr() ? "work:01ab"sv : credentials;
+        auto earlier_calls = browser.proxy.calls().size();
+        CallingPage page { *session };
+        expect_only_a_name(page.gather_candidates());
+        auto calls = browser.proxy.calls();
+        EXPECT_EQ(calls.size(), earlier_calls + 2);
+        for (auto const& call : calls.span().slice(earlier_calls))
+            EXPECT_EQ(ByteString::formatted("{}:{}", call.username, call.password), expected);
+    }
+}
+
+TEST_CASE(proxy_socket_credentials_that_are_too_long_do_not_stop_the_browser)
+{
+    ProxiedBrowser browser;
+    // This is more than fits into a pipe that nothing reads.
+    browser.application->set_container_settings("work"_string, { .proxy_credentials = HTTP::ProxyCredentials { "work", ByteString::repeated('0', 128 * KiB) } });
+
+    auto container = WebView::Application::session_for_container("work"_string);
+    CallingPage page { *container };
+    EXPECT_EQ(page.make_connection(), "OperationError"sv);
+    EXPECT(page.helpers().is_empty());
+}
+
+// A helper that is to go through the proxy must not go around it, so there is none without all that it takes.
+TEST_CASE(proxy_socket_webrtc_helper_does_not_run_without_a_login)
+{
+    ProxiedBrowser browser;
+    auto helper_path = TRY_OR_FAIL(WebView::Application::the().helper_process_paths(LADYBIRD_HELPER_PREFIX "webrtc"sv)).paths.first();
+
+    // Starts a helper for a renderer that is gone right away, which one that works takes for a reason to end without an
+    // error. Returns whether it did.
+    auto runs_with = [&](StringView proxy_socket, Optional<StringView> login) {
+        auto startup_channel = MUST(Core::System::socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
+        startup_channel[0].close();
+        auto pipe = MUST(Core::System::pipe2(O_CLOEXEC));
+        if (login.has_value())
+            EXPECT_EQ(MUST(Core::System::write(pipe[1].fd(), login->bytes())), login->length());
+        pipe[1].close();
+
+        Array<ByteString, 2> arguments { "--proxy-socket"sv, proxy_socket };
+        Vector<Core::InheritedHandle> inherited_handles { { "ipc"sv, startup_channel[1] } };
+        if (login.has_value())
+            inherited_handles.append({ "proxy-credentials"sv, pipe[0] });
+        auto process = MUST(Core::Process::spawn({
+            .executable = helper_path,
+            .die_with_parent = true,
+            .arguments = arguments,
+            .inherited_handles = move(inherited_handles),
+        }));
+        return MUST(process.wait_for_termination()) == 0;
+    };
+    auto path = browser.proxy.path().view();
+    EXPECT(runs_with(path, "name:password"sv));
+    EXPECT(!runs_with(path, {}));
+    EXPECT(!runs_with(path, ""sv));
+    EXPECT(!runs_with(path, "name"sv));
+    EXPECT(!runs_with(path, "name:"sv));
+    EXPECT(!runs_with(""sv, "name:password"sv));
 }

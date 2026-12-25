@@ -15,7 +15,8 @@ ErrorOr<void> apply_sandbox(StringView, NetworkAccess network_access)
     TRY(Sandbox::install_no_new_privileges());
     TRY(Sandbox::configure_runtime());
 
-    // Nothing on the file system is ours to read. Even host names are looked up by the renderer, through RequestServer.
+    // Nothing on the file system is ours to read. Even host names are looked up elsewhere: by the renderer, through
+    // RequestServer, or by the proxy.
     TRY(Sandbox::restrict_filesystem({}));
 
     Sandbox::SeccompPolicy policy;
@@ -26,8 +27,16 @@ ErrorOr<void> apply_sandbox(StringView, NetworkAccess network_access)
     policy.allow_epoll();
     // tokio's signal driver wakes its runtime through a socket pair, which the turn crate turns on for us.
     policy.allow_socket_pairs();
-    if (network_access == NetworkAccess::Allowed)
+    switch (network_access) {
+    case NetworkAccess::Denied:
+        break;
+    case NetworkAccess::Allowed:
         policy.allow_datagram_network();
+        break;
+    case NetworkAccess::ThroughProxySocket:
+        policy.broker_unix_socket_connections();
+        break;
+    }
     policy.allow_common_runtime();
     TRY(policy.install());
 

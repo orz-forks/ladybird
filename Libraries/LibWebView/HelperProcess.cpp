@@ -22,6 +22,7 @@
 #include <LibCore/Process.h>
 #include <LibCore/System.h>
 #include <LibGfx/Font/FontService.h>
+#include <LibHTTP/Proxy.h>
 #include <LibSandbox/ConnectBroker.h>
 #include <LibSandbox/Sandbox.h>
 #include <LibURL/Parser.h>
@@ -196,19 +197,32 @@ static Optional<PlatformFeatures::FeatureProcess> feature_process_for(ProcessTyp
 }
 #endif
 
+static constexpr auto proxy_socket_argument = "--proxy-socket"sv;
+
+// Tells a helper to reach the network through the proxy on the proxy socket, which there has to be.
+static void append_proxy_socket_argument(Vector<ByteString>& arguments)
+{
+    arguments.append(proxy_socket_argument);
+    // NB: Without its sandbox, nothing redirects what a helper connects to.
+    if (Application::browser_options().disable_sandbox == DisableSandbox::Yes)
+        arguments.append(*Application::request_server_options().proxy_socket);
+    else
+        arguments.append(RequestServer::brokered_proxy_socket_path);
+}
+
 #if defined(AK_OS_LINUX)
 // A helper that may not create a socket of its own connects to a name nothing listens on, and the broker connects that
 // socket to where the helper is meant to reach. Null for a helper that connects nowhere, or that makes its connections
 // itself.
-static ErrorOr<OwnPtr<Sandbox::ConnectBroker>> create_connect_broker(ProcessType process_type, StringView server_name)
+static ErrorOr<OwnPtr<Sandbox::ConnectBroker>> create_connect_broker(ProcessType process_type, StringView server_name, Vector<ByteString> const& arguments)
 {
-    if (process_type == ProcessType::RequestServer) {
+    // NB: A WebRTCClient that is denied the network is not told of the proxy socket. It gets no way there either.
+    if (arguments.contains_slow(proxy_socket_argument)) {
         // NB: Only the sandbox redirects connections to the broker, so without it the broker would have nothing to do.
-        auto const& proxy_socket = Application::request_server_options().proxy_socket;
-        if (!proxy_socket.has_value() || Application::browser_options().disable_sandbox == DisableSandbox::Yes)
+        if (Application::browser_options().disable_sandbox == DisableSandbox::Yes)
             return nullptr;
-        // Without the broker, none of the helper's requests could connect, so it is not launched without one either.
-        return TRY(Sandbox::ConnectBroker::create(ByteString { RequestServer::brokered_proxy_socket_path }, [path = *proxy_socket]() -> ErrorOr<ByteString> { return path; }));
+        // Without the broker, the helper could not reach anything, so it is not launched without one either.
+        return TRY(Sandbox::ConnectBroker::create(ByteString { RequestServer::brokered_proxy_socket_path }, [path = *Application::request_server_options().proxy_socket]() -> ErrorOr<ByteString> { return path; }));
     }
 
     if (process_type != ProcessType::AudioServer && process_type != ProcessType::CameraServer)
@@ -321,7 +335,7 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
         }
 #endif
 #if defined(AK_OS_LINUX)
-        auto connect_broker = TRY(create_connect_broker(process_type, server_name));
+        auto connect_broker = TRY(create_connect_broker(process_type, server_name, arguments));
         OwnPtr<Core::File> connect_broker_child_file;
         if (connect_broker) {
             // Reserve a distinct destination so dup2 clears close-on-exec in the child.
@@ -492,6 +506,24 @@ ErrorOr<NonnullRefPtr<ImageDecoderControlClient>> launch_image_decoder_process(u
     return launch_server_process_for<ImageDecoderControlClient>(owner_child_id, is_private, LADYBIRD_HELPER_PREFIX "image"sv, {}, ImageDecoder::sandbox_policy(), site, container);
 }
 
+// What a helper reads its login for the proxy socket from. In an argument or in the environment, other processes could
+// see it.
+static ErrorOr<Core::Handle> proxy_credentials_for_helper(HTTP::ProxyCredentials const& credentials)
+{
+    // The proxy takes a name and a password of up to 255 bytes each.
+    static constexpr size_t maximum_length = 511;
+    auto text = ByteString::formatted("{}:{}", credentials.username, credentials.password);
+    // NB: Nothing reads the pipe before the helper runs, so writing more than the pipe holds would never end.
+    if (text.length() > maximum_length)
+        return Error::from_string_literal("The credentials for the proxy are too long");
+
+    auto ends = TRY(Core::System::pipe2(O_CLOEXEC, Core::System::PipeReadEnd::ReadExternally));
+    // NB: The helper reads until every copy of this end is closed, so the helper must not inherit one.
+    auto write_end = TRY(Core::File::adopt_handle(move(ends[1]), Core::File::OpenMode::Write));
+    TRY(write_end->write_until_depleted(text));
+    return move(ends[0]);
+}
+
 ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::ChannelEnd<WebRTCClientServerEndpoint> const& helper_end)
 {
     // A renderer only asks again once it has lost its helper, so one that is still around is on its way out. Never let
@@ -505,19 +537,28 @@ ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::Channe
         (void)Application::process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
 
     Vector<ByteString> arguments;
-    // None of WebRTC's traffic could go through a proxy, so with one configured for the renderer's session the helper
-    // gets no network access at all rather than reveal the user's address.
-    // NB: With a proxy socket, sessions have no proxy configuration, whether or not they have credentials for the proxy.
     auto const& session = client.session();
     auto network_access = WebRTCClient::NetworkAccess::Allowed;
-    if (Application::uses_proxy_socket() || !session.proxy_configuration().is_empty() || (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())) {
+    Optional<Core::Handle> proxy_credentials;
+    if (Application::uses_proxy_socket() && session.proxy_credentials().has_value()) {
+        // The proxy on the proxy socket carries datagrams, and knows how the session is to reach the network.
+        proxy_credentials = TRY(proxy_credentials_for_helper(*session.proxy_credentials()));
+        append_proxy_socket_argument(arguments);
+        network_access = WebRTCClient::NetworkAccess::ThroughProxySocket;
+    } else if (Application::uses_proxy_socket() || !session.proxy_configuration().is_empty() || (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())) {
+        // None of WebRTC's traffic could go through another proxy, so with one configured for the renderer's session the
+        // helper gets no network access at all rather than reveal the user's address.
+        // NB: With a proxy socket, a session without credentials reaches nothing.
         arguments.append("--disable-network"sv);
         network_access = WebRTCClient::NetworkAccess::Denied;
     }
 
     // NB: The renderer's sandbox does not let it spawn processes, so the Browser launches the helper.
     TRY(launch_helper_process(LADYBIRD_HELPER_PREFIX "webrtc"sv, move(arguments), WebRTCClient::sandbox_policy(network_access), client.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
-        auto process = TRY(WebView::Process::spawn_with_startup_channel(ProcessType::WebRTCClient, options, capture_output, helper_end.handle()));
+        auto options_for_helper = options;
+        if (proxy_credentials.has_value())
+            options_for_helper.inherited_handles.append({ "proxy-credentials"sv, *proxy_credentials });
+        auto process = TRY(WebView::Process::spawn_with_startup_channel(ProcessType::WebRTCClient, options_for_helper, capture_output, helper_end.handle()));
         process.set_owner_child_id(client.child_id());
         return process;
     }));
@@ -776,12 +817,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
 
     auto network_access = Sandbox::NetworkAccess::Allowed;
     if (request_server_options.proxy_socket.has_value()) {
-        arguments.append("--proxy-socket"sv);
-        // NB: Without its sandbox, nothing redirects what the RequestServer connects to.
-        if (Application::browser_options().disable_sandbox == DisableSandbox::Yes)
-            arguments.append(*request_server_options.proxy_socket);
-        else
-            arguments.append(RequestServer::brokered_proxy_socket_path);
+        append_proxy_socket_argument(arguments);
         network_access = Sandbox::NetworkAccess::Denied;
     }
 

@@ -8,6 +8,7 @@
 #include <AK/Array.h>
 #include <AK/ByteBuffer.h>
 #include <AK/Function.h>
+#include <AK/MemoryStream.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/Optional.h>
 #include <LibThreading/Thread.h>
@@ -429,6 +430,10 @@ StringView TestOrigin::ca_certificate()
     return ca_certificate_pem;
 }
 
+// https://www.rfc-editor.org/rfc/rfc1928#section-3
+// The first byte of a client that speaks SOCKS5. No HTTP request starts with it.
+static constexpr u8 socks_version = 0x05;
+
 class TestProxy::Connection final : public SocketServer::Connection {
 public:
     Connection(TestProxy& proxy, int client, u16 origin_tcp_port, u16 origin_udp_port)
@@ -463,6 +468,8 @@ public:
 
     virtual bool proceed() override
     {
+        if (m_carries_call)
+            return drop_everything_unread();
         if (m_origin.fd < 0 && !read_request())
             return false;
         if (m_origin.fd < 0)
@@ -583,10 +590,15 @@ private:
         return true;
     }
 
-    void drop_everything_unread()
+    // Returns whether the client is still there.
+    bool drop_everything_unread()
     {
-        Array<u8, 4 * KiB> buffer;
-        while (recv(m_client.fd, buffer.data(), buffer.size(), 0) > 0) { }
+        for (;;) {
+            Array<u8, 4 * KiB> buffer;
+            auto received = recv(m_client.fd, buffer.data(), buffer.size(), 0);
+            if (received <= 0)
+                return received < 0 && errno == EAGAIN;
+        }
     }
 
     // Returns whether the origin still takes what it is sent.
@@ -623,6 +635,13 @@ private:
             if (received <= 0)
                 return received < 0 && errno == EAGAIN;
             m_request.append(buffer.span().trim(received));
+
+            if (m_request[0] == socks_version) {
+                // NB: An error says that the rest of the request is still on its way.
+                if (auto stays_open = answer_call(); !stays_open.is_error())
+                    return stays_open.value();
+                continue;
+            }
 
             auto request = StringView { m_request.bytes() };
             if (auto head_length = request.find("\r\n\r\n"sv); head_length.has_value())
@@ -673,6 +692,53 @@ private:
         return true;
     }
 
+    // Fails for as long as the request has not arrived whole. Returns whether the connection stays open.
+    ErrorOr<bool> answer_call()
+    {
+        FixedMemoryStream request { m_request.bytes() };
+        auto read_string = [&] -> ErrorOr<ByteString> {
+            auto buffer = TRY(ByteBuffer::create_uninitialized(TRY(request.read_value<u8>())));
+            TRY(request.read_until_filled(buffer));
+            return ByteString { buffer.bytes() };
+        };
+
+        // https://www.rfc-editor.org/rfc/rfc1928#section-3
+        // The one way that the client can authenticate itself.
+        TRY(request.discard(3));
+        // https://www.rfc-editor.org/rfc/rfc1929#section-2
+        TRY(request.discard(1));
+        TestProxy::Call call;
+        call.username = TRY(read_string());
+        call.password = TRY(read_string());
+        // https://www.rfc-editor.org/rfc/rfc1928#section-4
+        TRY(request.discard(1));
+        call.command = static_cast<TestProxy::Command>(TRY(request.read_value<u8>()));
+        TRY(request.discard(2));
+        Array<u8, 4> address;
+        TRY(request.read_until_filled(address));
+        TRY(request.discard(2));
+
+        auto command = call.command;
+        m_proxy.m_calls.with_locked([&](auto& calls) { calls.append(move(call)); });
+
+        // It takes the login, whatever it is.
+        m_client.unsent.append("\x05\x02\x01\x00"sv.bytes());
+        switch (command) {
+        case TestProxy::Command::ListInterfaces:
+            // Datagrams go to another proxy, and 198.18.0.1/32 is the only address.
+            return refuse("\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00\x01\x01\x01\xC6\x12\x00\x01\x20"sv);
+        case TestProxy::Command::Udp:
+            m_client.unsent.append("\x05\x00\x00\x01"sv.bytes());
+            m_client.unsent.append(address);
+            m_client.unsent.append("\xC0\x01"sv.bytes());
+            m_carries_call = true;
+            return send_to(m_client);
+        case TestProxy::Command::MulticastDNS:
+            break;
+        }
+        return refuse("\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00"sv);
+    }
+
     // Returns that the connection does not stay open.
     bool refuse(StringView response)
     {
@@ -695,6 +761,8 @@ private:
     End m_origin;
     ByteBuffer m_request;
     bool m_carries_udp { false };
+    // Whether datagrams come over the connection as they do in a call, framed with where they are to go.
+    bool m_carries_call { false };
     u32 m_udp_tunnel_generation { 0 };
     // Tells of each arrival on a UDP tunnel once.
     int m_client_events { -1 };
@@ -731,6 +799,11 @@ void TestProxy::close_udp_tunnels()
 Vector<TestProxy::Seen> TestProxy::seen()
 {
     return m_seen.with_locked([](auto const& seen) { return seen; });
+}
+
+Vector<TestProxy::Call> TestProxy::calls()
+{
+    return m_calls.with_locked([](auto const& calls) { return calls; });
 }
 
 }

@@ -68,6 +68,9 @@ private:
 };
 
 // An HTTP proxy that listens on a UNIX socket. Wherever a tunnel is to go, it leads to the test's origin.
+//
+// It speaks SOCKS5 as well, to the helper of WebRTC. There it is a proxy that sends datagrams on to another one, so it
+// has a single address that it made up. It reads the datagrams, and they go nowhere.
 class TestProxy {
     AK_MAKE_NONCOPYABLE(TestProxy);
     AK_MAKE_NONMOVABLE(TestProxy);
@@ -78,6 +81,22 @@ public:
         // Where the tunnel was to go, which a URL names for UDP, or the whole head of a request for anything else.
         ByteString target;
         ByteString authorization;
+    };
+
+    // What a client of WebRTC asks for. The first of these is a command of RFC 1928 that means something else here: the
+    // datagrams go over the connection itself.
+    enum class Command : u8 {
+        Udp = 0x05,
+        ListInterfaces = 0x80,
+        MulticastDNS = 0x81,
+    };
+
+    struct Call {
+        ByteString username;
+        ByteString password;
+        Command command { Command::Udp };
+
+        bool operator==(Call const&) const = default;
     };
 
     // What a client finds in its socket after all that came through a UDP tunnel, once the proxy has closed it.
@@ -93,8 +112,11 @@ public:
 
     ByteString const& path() const { return m_path; }
 
-    // Every request that a connection to the proxy began with, in the order they came.
+    // Every HTTP request that a connection to the proxy began with, in the order they came.
     Vector<Seen> seen();
+
+    // Every command of SOCKS5, in the order they came.
+    Vector<Call> calls();
 
     size_t open_udp_tunnels() const { return m_open_udp_tunnels.load(); }
 
@@ -111,6 +133,7 @@ private:
 
     ByteString m_path;
     MutexProtected<Vector<Seen>> m_seen;
+    MutexProtected<Vector<Call>> m_calls;
     Atomic<size_t> m_open_udp_tunnels { 0 };
     // A tunnel is closed once this is no longer what it was when the tunnel opened.
     Atomic<u32> m_udp_tunnel_generation { 0 };
