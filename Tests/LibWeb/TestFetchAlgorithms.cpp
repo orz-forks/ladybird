@@ -3830,14 +3830,15 @@ TEST_CASE(a_keepalive_fetch_whose_document_is_destroyed_while_main_fetch_reads_i
     request_server.send_body_file(request_id, path, body.size());
     harness.run_tasks_until(GC::create_function(GC::Heap::the(), GC::captures(controller), [](auto& controller) { return controller->response_arrived(); }));
 
-    // The destruction leaves the keepalive fetch running.
+    // The destruction leaves the keepalive fetch running, but its connection no longer counts for the host.
     harness.with_execution_context([&] { document->destroy(); });
+    request_server.wait_for_message("RequestServer::LeaveConnectionToOthers"sv);
     request_server.send_finished(request_id, finished_timing_info(1000));
     harness.run_until_step(commands, "end of fetch 1"sv);
     harness.settle();
 
     EXPECT_EQ(commands->steps, (Vector<ByteString> { "start fetch 1", "end of fetch 1" }));
-    EXPECT_EQ(request_server.messages(), (Vector<ByteString> { "start 0 GET /keepalive-mid-read" }));
+    EXPECT_EQ(request_server.messages(), (Vector<ByteString> { "start 0 GET /keepalive-mid-read", "RequestServer::LeaveConnectionToOthers" }));
     VERIFY(harness.handed_over->responses.size() == 1);
     auto const& response = *harness.handed_over->responses[0];
     VERIFY(!response.is_network_error());
