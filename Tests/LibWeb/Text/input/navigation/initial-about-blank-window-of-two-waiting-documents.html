@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // The document of a javascript: URL is created while another navigation's document waits to become active. Both are to
+    // reuse the window of the frame's initial about:blank document, which only the first of them can take.
+    promiseTest(async () => {
+        const server = httpTestServer();
+        const id = uniqueID();
+        const page = (path, body, options) => server.createEcho("GET", `/two-waiting-documents-${path}`, {
+            status: 200,
+            headers: { "Cache-Control": "no-store", "Content-Type": "text/html" },
+            body: `<!DOCTYPE html>${body}`,
+            ...options,
+        });
+
+        // Going back in this frame keeps the traversal queue busy until the server answers.
+        const busyFrame = document.createElement("iframe");
+        const loaded = frame => new Promise(resolve => frame.addEventListener("load", resolve, { once: true }));
+        const keepQueueBusy = async name => {
+            const token = `${name}-${id}`;
+            const slow = await page(name, "", { wait_for_unblock: token });
+            busyFrame.contentWindow.history.replaceState(null, "", slow);
+            const left = loaded(busyFrame);
+            busyFrame.contentWindow.location.href = await page(`after-${name}`, "");
+            await left;
+            busyFrame.contentWindow.history.back();
+            while (await (await fetch(server.recordedRequestCountURL(slow))).json() === 0)
+                await timeout(10);
+            return () => fetch(`${server.baseURL}/unblock/${token}`);
+        };
+        let load = loaded(busyFrame);
+        busyFrame.src = await page("start", "");
+        document.body.append(busyFrame);
+        await load;
+
+        const frame = document.createElement("iframe");
+        document.body.append(frame);
+        const initialWindow = frame.contentWindow;
+        initialWindow.isOfAboutBlank = true;
+        const release = await keepQueueBusy("first");
+
+        const waits = () => internals.hasPopulatedDocument(frame);
+        frame.srcdoc = "<!DOCTYPE html>srcdoc";
+        println(`the srcdoc document waits: ${await waitForCondition(waits)}`);
+        // Its navigation is only left to be finalized by then, so the next one does not cancel it.
+        await timeout(200);
+        frame.contentWindow.location.href = "javascript:'<!DOCTYPE html>from a javascript: URL'";
+        await timeout(50);
+        println(`the frame still displays its initial document: ${frame.contentWindow.isOfAboutBlank === true}`);
+
+        const shown = [];
+        const done = new Promise(resolve => frame.addEventListener("load", () => {
+            shown.push(`${frame.contentDocument.body.textContent}, ${frame.contentWindow.isOfAboutBlank ? "with" : "without"} the window of about:blank`);
+            if (frame.contentDocument.body.textContent.startsWith("from"))
+                resolve();
+        }));
+        await release();
+        await done;
+        for (const line of shown)
+            println(line);
+
+        const { navigation } = frame.contentWindow;
+        println(`entries: ${navigation.entries().length}, at ${navigation.currentEntry.index}`);
+        // The browser process asks for the origin of the window's document.
+        const received = new Promise(resolve => (new BroadcastChannel(id).onmessage = event => resolve(event.data)));
+        new frame.contentWindow.BroadcastChannel(id).postMessage("hello");
+        println(`the last document says: ${await received}`);
+    });
+</script>

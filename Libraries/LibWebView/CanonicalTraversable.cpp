@@ -2229,10 +2229,11 @@ void CanonicalTraversable::navigate_to_a_javascript_url(WebContentPage& source_p
     auto const& initiator_origin = target_navigable.active_document().origin();
 
     // NB: The new document has the environment of the active document's window, which it reuses, or one the renderer derived.
-    if (parameters.environment_id.has_value()) {
-        auto const& environment_id = *parameters.environment_id;
-        auto is_active_window_environment = target_navigable.active_document().relevant_global_object().relevant_settings_object().id() == environment_id;
-        if (!is_active_window_environment && environment_id != Web::HTML::derive_environment_id(*source_page.client().renderer_seed(), *parameters.document_id))
+    auto environment_id = parameters.environment_id;
+    if (environment_id.has_value()) {
+        auto is_active_window_environment = target_navigable.active_document().relevant_global_object().relevant_settings_object().id() == *environment_id;
+        auto derived_environment_id = Web::HTML::derive_environment_id(*source_page.client().renderer_seed(), *parameters.document_id);
+        if (!is_active_window_environment && *environment_id != derived_environment_id)
             return;
     }
 
@@ -2240,7 +2241,11 @@ void CanonicalTraversable::navigate_to_a_javascript_url(WebContentPage& source_p
     // NB: The renderer runs step 5, and step 7 for a null newDocument.
 
     // 6. Let newDocument be the result of evaluating a javascript: URL given targetNavigable, request's URL, initiatorOrigin, userInvolvement, and navigationId.
-    auto new_document = evaluate_javascript_url(target_navigable, navigation.url, initiator_origin, *parameters.document_id, parameters.environment_id);
+    auto new_document = evaluate_javascript_url(target_navigable, navigation.url, initiator_origin, *parameters.document_id, environment_id);
+        // NB: The initial about:blank document whose window the new document was to reuse can be replaced by now, by
+        //     one that took the window. See CanonicalNavigable::activate_history_entry().
+        if (is_active_window_environment && !target_navigable.active_document().is_initial_about_blank())
+            environment_id = derived_environment_id;
 
     // 8. Assert: initiatorOrigin is newDocument's origin.
     VERIFY(initiator_origin == new_document->origin());

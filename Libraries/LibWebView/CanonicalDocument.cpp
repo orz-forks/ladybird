@@ -10,11 +10,13 @@
 #include <LibWebView/CanonicalBrowsingContext.h>
 #include <LibWebView/CanonicalBrowsingContextGroup.h>
 #include <LibWebView/CanonicalDocument.h>
+#include <LibWebView/CanonicalEnvironmentSettingsObject.h>
 #include <LibWebView/CanonicalNavigable.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/CanonicalWindow.h>
 #include <LibWebView/Extension.h>
 #include <LibWebView/PartitionedRequestServerClient.h>
+#include <LibWebView/ServiceWorkerRegistry.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebUI.h>
@@ -180,6 +182,22 @@ void CanonicalDocument::did_get_content_scripts(HashTable<u64> extensions_with_c
 {
     m_extension_load_serial = Extension::last_load_serial();
     m_extensions_with_content_scripts = move(extensions_with_content_scripts);
+}
+
+void CanonicalDocument::use_a_new_window(Web::HTML::EnvironmentId environment_id)
+{
+    NonnullRefPtr reused_window = m_relevant_global_object;
+    auto const& reused_settings = reused_window->relevant_settings_object();
+
+    auto window = CanonicalWindow::create(reused_window->agent());
+    auto top_level_creation_url = m_navigable && m_navigable->parent() ? reused_settings.top_level_creation_url().value() : m_creation_url;
+    window->set_up_a_window_environment_settings_object(environment_id, move(top_level_creation_url));
+    window->relevant_settings_object().set_execution_ready_flag(false);
+    // NB: The process hosting this document has the active service worker already, from the document's initialization.
+    (void)ServiceWorkerRegistry::client_inherits_active_service_worker(environment_id, reused_settings.id());
+
+    m_relevant_global_object = move(window);
+    m_relevant_global_object->set_associated_document({}, *this);
 }
 
 void CanonicalDocument::make_active()

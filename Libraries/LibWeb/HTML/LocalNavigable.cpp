@@ -1620,8 +1620,31 @@ void PendingDocument::initialize_document()
         m_response_to_load->resume_body_delivery();
 }
 
-GC::Ref<DOM::Document> PendingDocument::take_document_for_activation()
+// AD-HOC: A document is to reuse the window of the initial about:blank document that was active when its navigation
+//         created it. By the time it becomes active, another document can have replaced that one, and taken its window
+//         or left it without a document. The specification doesn't consider that. So it gets a window of its own, as it
+//         would if it had been created now. The UI process does the same, see
+//         CanonicalNavigable::activate_history_entry().
+void PendingDocument::use_a_new_window()
 {
+    auto& params = *m_navigation_params;
+    auto& initialization = params.initialization;
+    auto const& reused_settings = as<WindowEnvironmentSettingsObject>(relevant_settings_object(*params.window_to_reuse));
+    auto is_child_navigable = params.navigable->parent() != nullptr;
+    initialization.window = NewWindow {
+        .top_level_creation_url = is_child_navigable ? reused_settings.top_level_creation_url.value() : initialization.creation_url,
+        .top_level_origin = is_child_navigable ? reused_settings.top_level_origin.value() : initialization.origin,
+        .agent_cluster_id = reused_settings.agent_cluster_id(),
+        .cross_origin_isolation_mode = reused_settings.agent_cluster_cross_origin_isolation_mode(),
+    };
+    initialization.environment_id = params.navigable->page().client().derive_environment_id(initialization.document_id).value_or_lazy_evaluated([] { return EnvironmentId::generate(); });
+    params.window_to_reuse = nullptr;
+}
+
+GC::Ref<DOM::Document> PendingDocument::take_document_for_activation(DOM::Document const& displayed_document)
+{
+    if (!m_document && m_navigation_params->window_to_reuse && !takes_over_window_of(displayed_document))
+        use_a_new_window();
     if (!m_document)
         initialize_document();
     GC::Ref document = *m_document;

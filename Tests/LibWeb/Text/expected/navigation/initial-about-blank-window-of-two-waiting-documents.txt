@@ -1,0 +1,6 @@
+the srcdoc document waits: true
+the frame still displays its initial document: true
+srcdoc, with the window of about:blank
+from a javascript: URL, without the window of about:blank
+entries: 1, at 0
+the last document says: hello

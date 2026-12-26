@@ -2010,6 +2010,21 @@ void CanonicalNavigable::activate_history_entry(CanonicalSessionHistoryEntry& en
             ExtensionContentScripts::document_did_go_away(*displaced_document->host(), displaced_document->id());
         new_document->make_active();
     }
+
+    // AD-HOC: The initial about:blank document's window goes to the first document that replaces it. Another one can
+    //         still wait to be made active that was to reuse that window: the page creates the document of a
+    //         javascript: URL while the Hub has another navigation's document waiting. It gets a window of its own, as
+    //         it would if it had been created now. The process hosting it does the same as it makes it active, and
+    //         derives the same ID.
+    if (activates_another_document && displaced_document && displaced_document->host()) {
+        auto const& displaced_window = displaced_document->relevant_global_object();
+        auto const& renderer_seed = displaced_document->host()->client().renderer_seed();
+        for_each_populated_document_state([&](CanonicalDocumentState const& document_state) {
+            auto& document = *document_state.populated_document;
+            if (&document.relevant_global_object() == &displaced_window)
+                document.use_a_new_window(renderer_seed.has_value() ? Web::HTML::derive_environment_id(*renderer_seed, document.id()) : Web::HTML::EnvironmentId::generate());
+        });
+    }
 }
 
 void CanonicalNavigable::did_commit_navigation(CanonicalSessionHistoryEntry& entry, Web::HTML::HistoryEntryUpdates const& updates, Web::HTML::HostedNavigableState hosted_state, u64 operation_sequence_number, Optional<Utf16String const&> navigation_id, RefPtr<WebContentPage> host)

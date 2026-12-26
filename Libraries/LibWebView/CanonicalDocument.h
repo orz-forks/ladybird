@@ -59,6 +59,9 @@ public:
 
     // https://html.spec.whatwg.org/multipage/webappapis.html#concept-relevant-global
     CanonicalWindow& relevant_global_object() const { return m_relevant_global_object; }
+    // For a document that is not active yet, and that was to reuse the window of an initial about:blank document that
+    // another document has replaced since.
+    void use_a_new_window(Web::HTML::EnvironmentId);
 
     // https://html.spec.whatwg.org/multipage/browsers.html#active-sandboxing-flag-set
     Web::HTML::SandboxingFlagSet active_sandboxing_flag_set() const { return m_active_sandboxing_flag_set; }

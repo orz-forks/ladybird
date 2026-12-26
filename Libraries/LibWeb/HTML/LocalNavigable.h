@@ -659,7 +659,7 @@ public:
     bool takes_over_window_of(DOM::Document const&) const;
 
     GC::Ptr<DOM::Document> document() const { return m_document; }
-    GC::Ref<DOM::Document> take_document_for_activation();
+    GC::Ref<DOM::Document> take_document_for_activation(DOM::Document const& displayed_document);
     void discard();
 
 private:
@@ -670,6 +670,7 @@ private:
     // Null once the document is created or discarded, so that what it was created from is released.
     GC::Ptr<NavigationParams> m_navigation_params;
     void initialize_document();
+    void use_a_new_window();
     GC::Ptr<DOM::Document> m_document;
     DocumentLoadingAlgorithm m_algorithm;
     Utf16FlyString m_content_type;

@@ -726,7 +726,7 @@ Optional<HistoryExecutor::DequeuedChangingNavigableContinuation> HistoryExecutor
 
         // A reused initial Window stays associated with displayedDocument until unload finishes.
         if (continuation->pending_target_document && !update_only) {
-            continuation->target_document = continuation->pending_target_document->take_document_for_activation();
+            continuation->target_document = continuation->pending_target_document->take_document_for_activation(displayed_document);
             if (continuation->unload_of_replaced_document.has_value())
                 continuation->target_document->take_unload_timing_of_replaced_document(*continuation->unload_of_replaced_document);
         }
