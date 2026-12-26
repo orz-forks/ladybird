@@ -44,6 +44,8 @@ public:
         GC::Ptr<PendingDocument> pending_document {};
         Optional<CrossProcessId> local_target_navigable_id {};
         RefPtr<SessionHistoryEntry> local_target_entry {};
+        // The document whose session history entry a same-document navigation pushes.
+        Optional<UniqueNodeID> pushing_document_id {};
         GC::Ptr<GC::Function<void(HistoryOperationOutcome)>> on_complete {};
 
         struct ChangingNavigableJob {
@@ -78,6 +80,7 @@ private:
 
     virtual void visit_edges(Cell::Visitor&) override;
 
+    bool has_push_on_its_way(DOM::Document const&) const;
     HistoryOperationState* find_history_operation(CrossProcessId operation_id);
     HistoryOperationState& ensure_history_operation(CrossProcessId operation_id);
 

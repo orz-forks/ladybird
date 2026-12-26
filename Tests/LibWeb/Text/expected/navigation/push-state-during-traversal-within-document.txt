@@ -1,0 +1,7 @@
+before: ["","#a","#b","#c"] at 3, #c
+back with a push: ["","#a","#b","#c","#pushed"] at 2, #b
+and another push: ["","#a","#b","#after-back"] at 3, #after-back
+visited: ["#after-back","#b","#a",""]
+forward with a push, then back and forward: ["","#pushed-over-forward"] at 1, #pushed-over-forward
+visited: ["#pushed-over-forward",""]
+mismatches after races: 0

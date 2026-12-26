@@ -66,6 +66,8 @@ struct HistoryOperation : public Weakable<HistoryOperation> {
     Parameters parameters;
     // The entry synchronous navigation steps finalize, a created navigable's initial entry, or the reloaded entry.
     RefPtr<CanonicalSessionHistoryEntry> target_entry;
+    // The entry that the entry of the finalized cross-document navigation took the place of.
+    RefPtr<CanonicalSessionHistoryEntry> replaced_entry;
     Optional<CanonicalTraversable::ReloadRequest> reload_request;
     Optional<CanonicalTraversable::PausedTraversal> resumed_traversal;
     // Jobs resolve their endpoints at dispatch. The requesting page owns the process-local operation state.
@@ -1556,7 +1558,7 @@ void CanonicalTraversable::continue_history_navigation_population(Web::HTML::Cro
     }
     // NB: The job's steps ran in the process displaying the navigable's document. Another process hosts the document
     //     the population creates, and creates it there.
-    host->async_populate_history_entry_document(operation_id, changing_navigable->target_entry->descriptor(), operation->algorithm->navigation_type(),
+    host->async_populate_history_entry_document(operation_id, changing_navigable->target_entry->descriptor(), changing_navigable->navigation_type,
         changing_navigable->navigable().ongoing_navigation().has<OngoingTraversal>(), move(population),
         host->history_requests().track([weak_this = make_weak_ptr<CanonicalTraversable>(), host, operation_id, navigable_id](IPC::ReplyOr<Messages::WebContentServer::PopulateHistoryEntryDocumentResponse> reply) {
             if (!weak_this)
@@ -1622,7 +1624,7 @@ bool CanonicalTraversable::run_changing_navigable_history_step_job(ApplyHistoryS
     endpoint->async_run_changing_navigable_history_job(
         operation.operation_id, navigable_id,
         changing_navigable.target_entry_descriptor(), run.user_involvement(),
-        run.navigation_type(),
+        changing_navigable.navigation_type,
         finalized_navigation_id(operation, navigable_id),
         navigable.ongoing_navigation().has<OngoingTraversal>(),
         population,
@@ -1657,6 +1659,8 @@ void CanonicalTraversable::send_changing_navigable_continuation_task(HistoryOper
                 return;
             if (reply.is_error() || !endpoint->is_open())
                 return weak_this->changing_navigable_job_did_not_reply(operation_id, navigable_id);
+            if (reply.value().put_off())
+                return weak_this->did_receive_changing_navigable_continuation_put_off(operation_id, navigable_id);
             weak_this->did_receive_changing_navigable_continuation_applied(*endpoint, operation_id, navigable_id, reply.value().take_activated_navigable_state(), reply.value().take_previous_entry_persisted_state());
         }));
 }
@@ -1771,6 +1775,9 @@ void CanonicalTraversable::did_activate_history_entry(HistoryOperation& operatio
     // NB: The page that activated the document hosts it: the job's, which hosts the document the job populated, or else
     //     the navigable's.
     navigable.did_commit_navigation(target_entry, changing_navigable.history_entry_updates, move(activated_navigable_state), operation.sequence_number, navigation_id, move(source_page));
+    // NB: The job claimed the navigable for targetEntry already, but a synchronous navigation of the document that it
+    //     left can have jumped the queue and taken the navigable's current session history entry over.
+    navigable.set_current_session_history_entry(target_entry);
 
     // NB: Another operation's job for the document this replaced cannot run: destroying the document drops its tasks.
     //     This operation's job has ended already.
@@ -2235,6 +2242,10 @@ void CanonicalTraversable::navigate_to_a_javascript_url(WebContentPage& source_p
         auto derived_environment_id = Web::HTML::derive_environment_id(*source_page.client().renderer_seed(), *parameters.document_id);
         if (!is_active_window_environment && *environment_id != derived_environment_id)
             return;
+        // NB: The initial about:blank document whose window the new document was to reuse can be replaced by now, by
+        //     one that took the window. See CanonicalNavigable::activate_history_entry().
+        if (is_active_window_environment && !target_navigable.active_document().is_initial_about_blank())
+            environment_id = derived_environment_id;
     }
 
     // 5. If the result of should navigation request of type be blocked by Content Security Policy? given request and cspNavigationType is "Blocked", then return.
@@ -2242,10 +2253,6 @@ void CanonicalTraversable::navigate_to_a_javascript_url(WebContentPage& source_p
 
     // 6. Let newDocument be the result of evaluating a javascript: URL given targetNavigable, request's URL, initiatorOrigin, userInvolvement, and navigationId.
     auto new_document = evaluate_javascript_url(target_navigable, navigation.url, initiator_origin, *parameters.document_id, environment_id);
-        // NB: The initial about:blank document whose window the new document was to reuse can be replaced by now, by
-        //     one that took the window. See CanonicalNavigable::activate_history_entry().
-        if (is_active_window_environment && !target_navigable.active_document().is_initial_about_blank())
-            environment_id = derived_environment_id;
 
     // 8. Assert: initiatorOrigin is newDocument's origin.
     VERIFY(initiator_origin == new_document->origin());
@@ -2936,6 +2943,7 @@ void CanonicalTraversable::finalize_a_cross_document_navigation(HistoryOperation
             finish_history_operation(operation.operation_id);
             return;
         }
+        operation.replaced_entry = entry_to_replace;
 
         // 3. If historyEntry's document state's origin is same origin with entryToReplace's document state's origin,
         //    then set historyEntry's navigation API key to entryToReplace's navigation API key.
@@ -3493,6 +3501,25 @@ void CanonicalTraversable::did_receive_beforeunload_check_result(Web::HTML::Cros
     dispatch_next_beforeunload_group(check_id);
 }
 
+// See ApplyHistoryStep::put_off_changing_navigable_continuation().
+void CanonicalTraversable::did_receive_changing_navigable_continuation_put_off(Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id)
+{
+    auto* operation = find_history_operation(operation_id);
+    auto* changing_navigable = operation ? operation->pending_changing_job(navigable_id) : nullptr;
+    if (!changing_navigable)
+        return;
+    operation->algorithm->put_off_changing_navigable_continuation(*changing_navigable);
+    operation->algorithm->process_changing_navigable_continuations();
+}
+
+CanonicalSessionHistoryEntry* CanonicalTraversable::entry_replaced_by(HistoryOperation const& operation, CanonicalNavigable const& navigable) const
+{
+    auto const* parameters = operation.parameters.get_pointer<Web::FinalizeCrossDocumentNavigationHistoryOperationParameters>();
+    if (!parameters || parameters->navigable_id != navigable.id())
+        return nullptr;
+    return operation.replaced_entry.ptr();
+}
+
 void CanonicalTraversable::changing_navigable_job_did_not_reply(Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id)
 {
     // Crash recovery repeats an interrupted step if the displayed page is gone.
@@ -3529,6 +3556,8 @@ void CanonicalTraversable::did_receive_changing_navigable_continuation_applied(W
         // NB: A load whose document becomes active does not end with an error for extensions.
         auto extensions_saw_load_start = activated_navigable_state.has_value() && exchange(changing_navigable->extensions_saw_load_start, false);
         operation->algorithm->end_changing_navigable_job(*changing_navigable);
+        if (activated_navigable_state.has_value() || changing_navigable->update_only)
+            operation->algorithm->changing_navigable_went_to_its_entry(*changing_navigable);
         changing_navigable->extensions_saw_load_start = extensions_saw_load_start;
         if (activated_navigable_state.has_value())
             did_activate_history_entry(*operation, *changing_navigable, source_page, activated_navigable_state.release_value());

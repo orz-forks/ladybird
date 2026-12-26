@@ -222,6 +222,8 @@ private:
     bool update_session_history_entry_persisted_state(CanonicalNavigable&, Web::HTML::SessionHistoryEntryPersistedState const&);
     void add_history_operation_completion_endpoint(HistoryOperation&, NonnullRefPtr<WebContentPage>);
     void did_fail_history_navigation_population(HistoryOperation&, ChangingNavigable&);
+    // The entry that the finalized cross-document navigation of navigable replaced, if the operation is its.
+    CanonicalSessionHistoryEntry* entry_replaced_by(HistoryOperation const&, CanonicalNavigable const&) const;
     bool refuses_history_step(i32 target_step, Web::HTML::UserNavigationInvolvement);
     void refuse_history_step(HistoryOperation&, Web::HistoryOperationOutcome);
     void continue_history_navigation_population(Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, WebContentPage& job_page, RefPtr<WebContentPage> host);
@@ -237,6 +239,7 @@ private:
     };
     void unload_a_document_and_its_descendants(CanonicalNavigable&, RefPtr<WebContentPage> continuing_endpoint, UnloadReason, Function<void()> queue_document_unload_task);
     void unload_the_documents_of_child_navigables(CanonicalNavigable const&, UnloadReason, Function<void()> after_child_navigable_unloads);
+    void did_receive_changing_navigable_continuation_put_off(Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id);
     void changing_navigable_job_did_not_reply(Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id);
     void did_receive_changing_navigable_history_job_ready(Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Web::HTML::ChangingNavigableHistoryStepJobDisposition, bool update_only);
     void did_receive_changing_navigable_history_job_reached_population(WebContentPage& source_page, Web::HTML::CrossProcessId operation_id, Web::HTML::CrossProcessId navigable_id, Optional<Web::HTML::NavigationSourceSnapshot> active_document_source_snapshot_params);

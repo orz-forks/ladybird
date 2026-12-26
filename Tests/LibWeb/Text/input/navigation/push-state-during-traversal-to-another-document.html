@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // A document pushes an entry while it is left for the entry of another document. The new document's navigation API has
+    // to have the entries of the session history from then on, also once it pushes entries of its own.
+    promiseTest(async () => {
+        const server = httpTestServer();
+        const page = async name => server.createEcho("GET", `/push-during-traversal-${name}`, {
+            status: 200,
+            headers: { "Cache-Control": "no-store", "Content-Type": "text/html" },
+            body: `<!DOCTYPE html><script>
+                const name = ${JSON.stringify(name)};
+                const shown = () => {
+                    const names = navigation.entries().map(entry => {
+                        const url = new URL(entry.url);
+                        return url.pathname.split("-").at(-1) + url.hash;
+                    });
+                    return JSON.stringify(names) + " at " + navigation.currentEntry.index + ", " + name + location.hash;
+                };
+                const report = () => parent.postMessage(shown(), "*");
+                addEventListener("popstate", report);
+                addEventListener("load", () => setTimeout(report));
+            <\/script>`,
+        });
+
+        const run = async (what, leave) => {
+            // The names end the paths, as an echo's path has an ID in front.
+            const [first, second, third] = await Promise.all(["first", "second", "third"].map(page));
+            const frame = document.createElement("iframe");
+            const next = async action => {
+                const message = new Promise(resolve => {
+                    addEventListener("message", function receive(event) {
+                        if (event.source !== frame.contentWindow)
+                            return;
+                        removeEventListener("message", receive);
+                        resolve(event.data);
+                    });
+                });
+                action();
+                return message;
+            };
+            await next(() => {
+                frame.src = first;
+                document.body.append(frame);
+            });
+            println(`${what}: ${await next(() => (frame.contentWindow.location.href = second))}`);
+            const window = frame.contentWindow;
+            println(`  left with a push: ${await next(() => leave(window, third))}`);
+            println(`  then back: ${await next(() => {
+                window.history.pushState(null, "", "#own");
+                window.history.back();
+            })}`);
+            println(`  then forward: ${await next(() => window.history.forward())}`);
+            frame.remove();
+        };
+
+        const pushOnceLeft = window =>
+            window.navigation.addEventListener("navigate", () => window.history.pushState(null, "", "#late"), { once: true });
+
+        await run("back", window => {
+            pushOnceLeft(window);
+            window.history.back();
+        });
+        await run("reload", window => {
+            // The reload fires the event before the session history knows of it.
+            window.location.reload();
+            window.history.pushState(null, "", "#late");
+        });
+        await run("replace", (window, third) => {
+            window.location.replace(third);
+            window.history.pushState(null, "", "#late");
+        });
+    });
+</script>

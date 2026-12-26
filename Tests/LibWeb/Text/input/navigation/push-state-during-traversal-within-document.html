@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<iframe srcdoc="<!DOCTYPE html>"></iframe>
+<script>
+    // A document pushes an entry while it is traversed to another of its entries. The entries that its navigation API has
+    // must be those of the session history, whichever of the two comes first.
+    const hash = url => new URL(url).hash;
+    const nextEvent = (target, name) => new Promise(resolve => target.addEventListener(name, resolve, { once: true }));
+
+    promiseTest(async () => {
+        await new Promise(resolve => addEventListener("load", resolve));
+        const frame = document.querySelector("iframe").contentWindow;
+        const { navigation } = frame;
+        const describe = () =>
+            `${JSON.stringify(navigation.entries().map(entry => hash(entry.url)))} at ${navigation.currentEntry.index}, ${frame.location.hash}`;
+        const push = name => frame.history.pushState(null, "", `about:srcdoc#${name}`);
+        // Fires after the session history knows of the traversal, and before the traversal changes the document.
+        const pushDuringTraversal = name =>
+            navigation.addEventListener("navigate", event => {
+                if (event.navigationType !== "traverse")
+                    throw new Error(`unexpected navigate event: ${event.navigationType}`);
+                push(name);
+            }, { once: true });
+        const go = async delta => {
+            const popstate = nextEvent(frame, "popstate");
+            frame.history.go(delta);
+            await popstate;
+        };
+        // Goes to each entry that the navigation API has, which fails for one that the session history does not have.
+        const visitAll = async () => {
+            const visited = [];
+            for (const entry of [...navigation.entries()].reverse()) {
+                if (entry.key !== navigation.currentEntry.key)
+                    await navigation.traverseTo(entry.key).finished;
+                visited.push(frame.location.hash);
+            }
+            return JSON.stringify(visited);
+        };
+
+        push("a");
+        push("b");
+        push("c");
+        println(`before: ${describe()}`);
+
+        pushDuringTraversal("pushed");
+        await go(-1);
+        println(`back with a push: ${describe()}`);
+        push("after-back");
+        println(`and another push: ${describe()}`);
+        println(`visited: ${await visitAll()}`);
+
+        // The push clears the entry that the traversal is to go to, so the traversal goes nowhere.
+        pushDuringTraversal("pushed-over-forward");
+        frame.history.go(1);
+        await nextEvent(navigation, "currententrychange");
+        await go(-1);
+        await go(1);
+        println(`forward with a push, then back and forward: ${describe()}`);
+        println(`visited: ${await visitAll()}`);
+
+        // Whichever comes first.
+        let mismatches = 0;
+        for (let round = 0; round < 12; ++round) {
+            // The pushes clear the entries of the last round, as the session history holds 50 steps at most.
+            if (navigation.currentEntry.index !== 0)
+                await navigation.traverseTo(navigation.entries()[0].key).finished;
+            for (let i = 0; i < 3; ++i)
+                push(`${round}-${i}`);
+            const traversed = nextEvent(navigation, "currententrychange");
+            frame.history.go(round % 2 ? -2 : -1);
+            await timeout(Math.random() * 6);
+            push(`${round}-race`);
+            await traversed;
+            // Comes after the traversal above.
+            await navigation.traverseTo(navigation.entries()[0].key).finished;
+            for (const entry of navigation.entries().slice(-3)) {
+                try {
+                    await navigation.traverseTo(entry.key).finished;
+                    if (frame.location.hash !== hash(entry.url) || navigation.currentEntry.key !== entry.key)
+                        ++mismatches;
+                } catch {
+                    ++mismatches;
+                }
+            }
+        }
+        println(`mismatches after races: ${mismatches}`);
+    });
+</script>

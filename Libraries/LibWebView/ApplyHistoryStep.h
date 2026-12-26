@@ -52,6 +52,10 @@ struct WEBVIEW_API ChangingNavigable {
 
     Web::HTML::CrossProcessId id;
 
+    // The run's navigationType, but for a navigable that only goes along with it. Its document stays, and goes to the
+    // entry it has at the target step, which is a traversal for it.
+    Optional<Web::Bindings::NavigationType> navigation_type;
+
     // The process running the job retains this exact entry instead of resolving a target step against its local session
     // history projection. The run looks it up again before it is activated, and follows a sync navigation that changed
     // it (whatwg/html#12961).
@@ -69,6 +73,10 @@ struct WEBVIEW_API ChangingNavigable {
 
     // Nothing more comes from the process running the job, and it counts towards completedChangeJobs.
     bool job_ended { false };
+    // Whether the job ended with the navigable at targetEntry. Else, its process may still have an answer on the way.
+    bool went_to_its_entry { false };
+    // How often the process running the job did not apply the continuation, as a push of the document was on its way.
+    size_t times_put_off { 0 };
     // The run's part of the continuation, which the process running the job applies with the rest.
     struct Continuation {
         Web::HTML::HistoryObjectLengthAndIndex history_object_length_and_index;
@@ -107,11 +115,14 @@ private:
 struct TraversableApplyHistoryStepState {
     // https://html.spec.whatwg.org/multipage/document-sequences.html#tn-running-nested-apply-history-step
     bool running_nested_apply_history_step { false };
+    // The target navigable of the synchronous navigation steps that the nested run belongs to.
+    Optional<Web::HTML::CrossProcessId> target_navigable_of_nested_run;
 
     // AD-HOC: Concurrent runs share the current-step commit: a run commits its target step only if no newer run (a
     //         synchronous navigation that jumped the queue while it was paused) has moved the current step first, so
     //         the current step cannot move backwards past a newer run's commit. A newer run whose commit moves nothing
     //         (a synchronous replace re-commits the step it started from) leaves the paused run's own commit intact.
+    //         A traversal or a reload commits its step all the same once a navigable went to its entry of that step.
     //         See https://github.com/whatwg/html/issues/12576.
     u64 generation_counter { 0 };
     u64 committed_generation { 0 };
@@ -160,6 +171,10 @@ public:
     ChangingNavigable* changing_navigable(Web::HTML::CrossProcessId) const;
 
     void after_document_populated(ChangingNavigable&, bool update_only);
+    // The process running the job did not apply the continuation, as a push of the document that stays is on its way to
+    // the queue. The continuation is processed again, after that push.
+    void put_off_changing_navigable_continuation(ChangingNavigable&);
+    void changing_navigable_went_to_its_entry(ChangingNavigable&);
     void nonchanging_navigable_updated();
     // The run goes on once its continuations are processed again.
     void end_changing_navigable_job(ChangingNavigable&);
@@ -170,6 +185,12 @@ private:
     void update_nonchanging_navigables();
     void set_current_session_history_step();
     void append_the_claimed_target_entry_again(CanonicalNavigable&, CanonicalSessionHistoryEntry& claimed_target_entry);
+    void replace_with_the_claimed_target_entry_again(CanonicalNavigable&, CanonicalSessionHistoryEntry& claimed_target_entry);
+    bool traverses_or_reloads() const;
+    void add_changing_navigable(CanonicalNavigable&, CanonicalSessionHistoryEntry& target_entry);
+    void run_history_step_jobs(size_t first);
+    bool bring_left_behind_navigables_along();
+    void do_not_apply();
 
     void set_ongoing_navigation_to_traversal(CanonicalNavigable&, CanonicalSessionHistoryEntry const&);
     void return_result(Web::HTML::HistoryStepResult);
@@ -195,6 +216,7 @@ private:
 
     // The algorithm's variables.
     i32 m_target_step { 0 };
+    // NB: Of the records of one navigable, only the last can have a pending job.
     Vector<NonnullOwnPtr<ChangingNavigable>> m_changing_navigables;
     Vector<Web::HTML::CrossProcessId> m_nonchanging_navigables_that_still_need_updates;
     size_t m_completed_change_jobs { 0 };
@@ -209,6 +231,11 @@ private:
     u64 m_generation;
     // How far the run lets synchronous navigation steps jump.
     Optional<u64> m_synchronous_navigation_steps_to_jump_through;
+
+    // The navigables whose synchronous navigation steps jumped the queue while this run was paused.
+    HashTable<Web::HTML::CrossProcessId> m_navigables_whose_sync_navigation_jumped_the_queue;
+    bool m_a_navigable_went_to_its_entry { false };
+    bool m_brought_left_behind_navigables_along { false };
 
     // The synchronous navigation steps this run is paused on ("running nested apply history step" is true).
     RefPtr<Core::Promise<Empty>> m_running_synchronous_navigation_steps;

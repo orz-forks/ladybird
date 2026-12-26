@@ -1,0 +1,12 @@
+back: ["first","second"] at 1, second
+  left with a push: ["first","second","second#late"] at 0, first
+  then back: ["first","first#own"] at 0, first
+  then forward: ["first","first#own"] at 1, first#own
+reload: ["first","second"] at 1, second
+  left with a push: ["first","second","second#late"] at 1, second
+  then back: ["first","second","second#own"] at 1, second
+  then forward: ["first","second","second#own"] at 2, second#own
+replace: ["first","second"] at 1, second
+  left with a push: ["first","second","third"] at 2, third
+  then back: ["first","second","third","third#own"] at 2, third
+  then forward: ["first","second","third","third#own"] at 3, third#own
