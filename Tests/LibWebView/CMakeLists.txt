@@ -244,6 +244,7 @@ if (NOT WIN32)
         TestRendererTraversals.cpp
         TestRendererViolationReports.cpp
         TestRendererWebDriverContext.cpp
+        TestRendererWorkerClaims.cpp
         TestRequestServerClientSessions.cpp
         TestRequestServerDiskCaches.cpp
         TestRequestServerRelaunchFailure.cpp

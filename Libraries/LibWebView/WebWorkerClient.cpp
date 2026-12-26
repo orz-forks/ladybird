@@ -163,6 +163,8 @@ void WebWorkerClient::set_inside_settings(NonnullOwnPtr<CanonicalWorkerEnvironme
 
 void WebWorkerClient::forget_inside_settings_of_closing_worker()
 {
+    if (m_inside_settings)
+        m_forgotten_environment_id = m_inside_settings->id();
     m_inside_settings = nullptr;
     m_script_blob_url = {};
 }
@@ -522,6 +524,10 @@ void WebWorkerClient::did_request_service_worker_match(Web::HTML::EnvironmentId 
 
     auto settings = hosted_environment(reserved_client);
     if (!settings.has_value()) {
+        // NB: A worker fetching its script asks this before it can know that it is to close, as when the last owner of a
+        //     shared worker has just gone. It gets no answer, as with its other requests.
+        if (m_forgotten_environment_id == reserved_client)
+            return;
         did_misbehave("did_request_service_worker_match"sv, "a worker named a reserved client that is not its own environment"sv);
         return;
     }

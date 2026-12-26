@@ -149,6 +149,8 @@ private:
     Vector<URL::Origin> m_permission_origins;
 
     OwnPtr<CanonicalWorkerEnvironmentSettingsObject> m_inside_settings;
+    // The ID that the inside settings had, once they are forgotten. The worker names it until it hears that it is to close.
+    Optional<Web::HTML::EnvironmentId> m_forgotten_environment_id;
     Optional<URL::Origin> m_top_level_origin;
     bool m_may_read_local_files { false };
     bool m_has_last_requests { false };
