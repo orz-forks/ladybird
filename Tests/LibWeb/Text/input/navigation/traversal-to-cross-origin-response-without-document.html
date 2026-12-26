@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<script src="../include.js"></script>
+<script>
+    // Traverses a frame back to an entry of another origin whose response creates no document now. The document that the
+    // frame still displays can't take that entry as its own, so it stays at its entry, and its history goes on from there.
+    async function traverseBackTo(server, what, response) {
+        const otherOrigin = url => {
+            url = new URL(url);
+            url.hostname = url.hostname === "localhost" ? "127.0.0.1" : "localhost";
+            return url.href;
+        };
+        const target = await server.createEcho("GET", `/cross-origin-traversal-without-document-target-${what}`, response);
+        const second = await server.createEcho("GET", `/cross-origin-traversal-without-document-second-${what}`, {
+            status: 200,
+            headers: { "Cache-Control": "no-store", "Content-Type": "text/html" },
+            body: `<!DOCTYPE html><script>
+                const describe = () => ({
+                    isAtItsURL: location.href.split("#")[0] === ${JSON.stringify(otherOrigin(server.baseURL))}.replace(/\\/$/, "") + location.pathname,
+                    hash: location.hash,
+                    entries: navigation.entries().map(entry => new URL(entry.url).hash),
+                    index: navigation.currentEntry.index,
+                });
+                addEventListener("message", event => {
+                    if (event.data === "back")
+                        history.back();
+                    else if (event.data === "describe")
+                        parent.postMessage(describe(), "*");
+                    else
+                        history.pushState(null, "", "#pushed");
+                });
+                addEventListener("popstate", () => parent.postMessage(describe(), "*"));
+                parent.postMessage("second", "*");
+            <\/script>`,
+        });
+        const first = await server.createEcho("GET", `/cross-origin-traversal-without-document-first-${what}`, {
+            status: 200,
+            headers: { "Cache-Control": "no-store", "Content-Type": "text/html" },
+            body: `<!DOCTYPE html><script>
+                history.replaceState(null, "", ${JSON.stringify(target)});
+                addEventListener("load", () => setTimeout(() => location.href = ${JSON.stringify(otherOrigin(second))}));
+            <\/script>`,
+        });
+
+        const frame = document.createElement("iframe");
+        const nextMessage = () => new Promise(resolve => {
+            addEventListener("message", function receive(event) {
+                if (event.source !== frame.contentWindow)
+                    return;
+                removeEventListener("message", receive);
+                resolve(event.data);
+            });
+        });
+
+        const secondLoaded = nextMessage();
+        frame.src = first;
+        document.body.append(frame);
+        await secondLoaded;
+
+        frame.contentWindow.postMessage("back", "*");
+        const requestCount = async () => (await fetch(server.recordedRequestCountURL(target))).json();
+        while (await requestCount() === 0)
+            await timeout(10);
+        // This traversal comes after the one before.
+        frame.contentWindow.postMessage("push", "*");
+        const popstate = nextMessage();
+        frame.contentWindow.postMessage("back", "*");
+        println(`${what}: after another push and back: ${JSON.stringify(await popstate)}`);
+        frame.remove();
+    }
+
+    promiseTest(async () => {
+        const server = httpTestServer();
+        await traverseBackTo(server, "204", { status: 204, headers: { "Cache-Control": "no-store" } });
+        await traverseBackTo(server, "attachment", {
+            status: 200,
+            headers: { "Cache-Control": "no-store", "Content-Type": "application/octet-stream", "Content-Disposition": "attachment" },
+            body: "attachment",
+        });
+    });
+</script>

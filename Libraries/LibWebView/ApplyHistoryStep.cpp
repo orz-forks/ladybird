@@ -431,6 +431,22 @@ void ApplyHistoryStep::process_changing_navigable_continuations()
             continue;
         }
 
+        // AD-HOC: When targetEntry's document is null, displayedDocument takes targetEntry as its own. It can't if
+        //         targetEntry is not among the entries of its navigation API: an entry of another origin, or beyond
+        //         one, would give it the URL of that document. The traversal goes nowhere then, as traversals without a
+        //         document do in other browsers. Nor does a reload that loaded no document take displayedDocument back
+        //         from an entry that it pushed meanwhile.
+        if (auto const& target_entry = *changing_navigable_continuation.target_entry; changing_navigable_continuation.update_only) {
+            auto active_entry_identity = navigable.active_session_history_entry()->identity();
+            auto can_take_target_entry = navigable.active_document_is(target_entry)
+                ? changing_navigable_continuation.navigation_type != Web::Bindings::NavigationType::Reload || active_entry_identity == target_entry.identity()
+                : any_of(*entries_for_navigation_api, [&](auto const& entry) { return Web::HTML::session_history_entry_identity(entry) == active_entry_identity; });
+            if (!can_take_target_entry) {
+                do_not_apply();
+                return;
+            }
+        }
+
         // AD-HOC: See put_off_changing_navigable_continuation().
         if (changing_navigable_continuation.times_put_off > maximum_times_put_off) {
             do_not_apply();
