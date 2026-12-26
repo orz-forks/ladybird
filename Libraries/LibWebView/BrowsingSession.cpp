@@ -84,13 +84,6 @@ SessionSettings const& BrowsingSession::settings() const
     return m_container.has_value() ? m_container_settings : Application::main_session_settings();
 }
 
-HTTP::ProxyConfiguration const& BrowsingSession::proxy_configuration() const
-{
-    if (auto const& proxy = settings().proxy; proxy.has_value())
-        return *proxy;
-    return Application::request_server_options().proxy_configuration;
-}
-
 Vector<String> const& BrowsingSession::preferred_languages() const
 {
     // NB: Pages and requests have at least one language.

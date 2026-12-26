@@ -76,14 +76,11 @@ public:
     bool is_temporary_container() const { return m_is_temporary_container; }
 
     // What the session uses: what its settings say, or else the browser's.
-    HTTP::ProxyConfiguration const& proxy_configuration() const;
-    // Nothing: requests of the session fail when there is a proxy socket.
-    Optional<HTTP::ProxyCredentials> const& proxy_credentials() const { return settings().proxy_credentials; }
     bool http2_enabled() const { return settings().http2; }
     Vector<String> const& preferred_languages() const;
     Optional<StringView> time_zone() const;
-    // A container with a proxy of its own leaves the browser's proxy auto-config script to the others.
-    bool uses_browser_proxy_autoconfig() const { return !settings().proxy.has_value(); }
+    // Nothing: requests of the session fail when there is a proxy socket.
+    Optional<HTTP::ProxyCredentials> const& proxy_credentials() const { return settings().proxy_credentials; }
     // Names the cache directories of the container's sites, besides the key of the ordinary session's. Empty for a
     // session that keeps no disk cache of its own.
     ByteBuffer container_cache_key;

@@ -484,7 +484,7 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
         arguments.append(*time_zone);
     }
 
-    if (web_content_options.proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())
+    if (web_content_options.proxy_autoconfig_url.has_value())
         arguments.append(ByteString::formatted("--proxy-autoconfig-url={}", *web_content_options.proxy_autoconfig_url));
 
     auto client = TRY(launch_server_process<WebView::WebContentClient>(LADYBIRD_HELPER_PREFIX "render"sv, move(arguments), RendererSandbox::sandbox_policy(s_ladybird_resource_root), session.is_private(), session, initial_page_id, root_navigable_id));
@@ -550,9 +550,9 @@ ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::Channe
         proxy_credentials = TRY(proxy_credentials_for_helper(*session.proxy_credentials()));
         append_proxy_socket_argument(arguments);
         network_access = WebRTCClient::NetworkAccess::ThroughProxySocket;
-    } else if (Application::uses_proxy_socket() || !session.proxy_configuration().is_empty() || (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())) {
-        // None of WebRTC's traffic could go through another proxy, so with one configured for the renderer's session the
-        // helper gets no network access at all rather than reveal the user's address.
+    } else if (Application::uses_proxy_socket() || !Application::request_server_options().proxy_configuration.is_empty() || Application::web_content_options().proxy_autoconfig_url.has_value()) {
+        // None of WebRTC's traffic could go through another proxy, so with one configured the helper gets no network
+        // access at all rather than reveal the user's address.
         // NB: With a proxy socket, a session without credentials reaches nothing.
         arguments.append("--disable-network"sv);
         network_access = WebRTCClient::NetworkAccess::Denied;
@@ -748,7 +748,7 @@ void apply_session_network_settings(Requests::RequestControlClient& client, Brow
     if (Application::uses_proxy_socket())
         client.async_set_proxy_credentials(session.proxy_credentials());
     else
-        client.async_set_proxy_configuration(session.proxy_configuration());
+        client.async_set_proxy_configuration(Application::request_server_options().proxy_configuration);
     client.async_set_http2_enabled(session.http2_enabled());
 }
 

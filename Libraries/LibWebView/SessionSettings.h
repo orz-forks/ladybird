@@ -29,8 +29,6 @@ struct SessionSettings {
     Optional<String> time_zone {};
     // Whether requests may use HTTP/2.
     bool http2 { true };
-    // Empty: the browser's own proxy. An empty configuration: no proxy. A browser with a proxy socket does not look here.
-    Optional<HTTP::ProxyConfiguration> proxy {};
 
     bool operator==(SessionSettings const&) const = default;
 };

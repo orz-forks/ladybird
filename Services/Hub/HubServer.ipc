@@ -110,7 +110,6 @@ struct WebView::SessionSettings {
     Vector<String> preferred_languages;
     Optional<String> time_zone;
     bool http2;
-    Optional<HTTP::ProxyConfiguration> proxy;
 }
 
 // What it takes to make a view, which the UI asks for when the user opens a tab.

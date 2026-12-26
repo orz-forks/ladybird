@@ -143,7 +143,7 @@ NonnullRefPtr<NetworkLoader> NetworkLoader::create(BrowsingSession& session, Vie
     auto content_blocking = Application::the().content_blocking_enabled() ? ContentBlocking::Enabled : ContentBlocking::Disabled;
     auto performance_owner = view ? view->owner_view_id().value_or(view->view_id()) : Optional<u64> {};
     auto network_loader = create(client_provider_for(session, performance_owner, move(frame), move(previous_client)), content_blocking, may_read_local_file);
-    if (Application::web_content_options().proxy_autoconfig_url.has_value() && session.uses_browser_proxy_autoconfig())
+    if (Application::web_content_options().proxy_autoconfig_url.has_value())
         network_loader->set_uses_proxy_autoconfig();
     if (view && view->disk_cache_enabled_for_navigations_for_testing())
         network_loader->set_disk_cache_enabled_for_testing();

@@ -119,7 +119,6 @@ TEST_CASE(session_settings_of_a_container_leave_the_rest_to_the_browser)
         EXPECT_EQ(session.preferred_languages(), browser_settings.languages());
         EXPECT(!session.time_zone().has_value());
         EXPECT(session.http2_enabled());
-        EXPECT(session.uses_browser_proxy_autoconfig());
         EXPECT(!session.proxy_credentials().has_value());
     };
     expect_nothing_of_its_own(*work);
@@ -130,12 +129,10 @@ TEST_CASE(session_settings_of_a_container_leave_the_rest_to_the_browser)
             .preferred_languages = { "fr-FR"_string },
             .time_zone = "Asia/Tokyo"_string,
             .http2 = false,
-            .proxy = HTTP::ProxyConfiguration {},
         });
     EXPECT_EQ(work->preferred_languages(), (Vector<String> { "fr-FR"_string }));
     EXPECT_EQ(work->time_zone(), "Asia/Tokyo"sv);
     EXPECT(!work->http2_enabled());
-    EXPECT(!work->uses_browser_proxy_autoconfig());
     EXPECT(work->proxy_credentials() == HTTP::ProxyCredentials("work", "01ab"));
     expect_nothing_of_its_own(*play);
     expect_nothing_of_its_own(WebView::Application::default_session());
@@ -247,7 +244,6 @@ TEST_CASE(session_settings_of_private_sessions_are_the_main_ones)
         .preferred_languages = { "fr-FR"_string },
         .time_zone = "Asia/Tokyo"_string,
         .http2 = false,
-        .proxy = HTTP::ProxyConfiguration {},
     };
     application->set_main_session_settings(settings);
     // Only a container is ever temporary.

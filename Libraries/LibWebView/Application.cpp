@@ -2478,7 +2478,7 @@ void Application::set_main_session_settings(SessionSettings settings)
 //     on. A new login for the proxy socket ends the calls of the session.
 void Application::session_settings_changed(SessionSettings const& old_settings, SessionSettings const& new_settings, Function<bool(BrowsingSession const&)> const& has_them)
 {
-    if (old_settings.proxy_credentials != new_settings.proxy_credentials || old_settings.http2 != new_settings.http2 || old_settings.proxy != new_settings.proxy) {
+    if (old_settings.proxy_credentials != new_settings.proxy_credentials || old_settings.http2 != new_settings.http2) {
         m_request_server_manager->for_each_instance([&](RequestServerInstance& instance) {
             // NB: A RequestServer may outlive its session.
             if (auto const* session = instance.session(); session && has_them(*session))
