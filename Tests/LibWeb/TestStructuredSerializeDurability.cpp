@@ -54,9 +54,9 @@ TEST_CASE(storage_round_trips_serializable_with_nested_sub_value_before_more_fie
     auto point = Web::Geometry::DOMPoint::create(7.0);
     auto point_body = serialized_object_body(point);
 
-    Vector<u8> quad_body;
+    ByteBuffer quad_body;
     for (size_t i = 0; i < 4; ++i)
-        quad_body.append(point_body.data(), point_body.size());
+        quad_body.append(point_body);
 
     auto value = MUST(storage_deserialize(serializable_storage_record("DOMQuad"sv, 1, quad_body)));
     EXPECT(value.is_object());
