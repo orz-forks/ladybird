@@ -703,18 +703,18 @@ void LocalNavigable::queue_navigation_api_state_clear_task()
 void LocalNavigable::run_ui_descendant_unload_task(ChildNavigableDestruction child_navigable_destruction, StopHostingAfterUnload stop_hosting_after_unload, GC::Ref<GC::Function<void()>> on_complete)
 {
     // 2. Unload a document and its descendants given childNavigable's active document, null, and incrementUnloaded.
-    if (has_been_destroyed()) {
-        on_complete->function()();
-        return;
-    }
 
     // https://html.spec.whatwg.org/multipage/document-sequences.html#destroy-a-child-navigable
     // 4. Inform the navigation API about child navigable destruction given navigable.
     // NB: navigable's active window is here, while container is in the process destroying navigable.
-    if (child_navigable_destruction == ChildNavigableDestruction::Yes)
+    // NB: A navigable that this process has destroyed by now has informed it.
+    if (child_navigable_destruction == ChildNavigableDestruction::Yes && !has_been_destroyed())
         inform_the_navigation_api_about_child_navigable_destruction();
 
     // The UI process has already unloaded this document's descendants.
+    // NB: A navigable that has been destroyed keeps its document until the UI process has walked the subtree below it.
+    //     The UI process takes the document for gone once this completes, and activates the one replacing it, so what an
+    //     unload handler does must have come before that.
     queue_a_task(Task::Source::NavigationAndTraversal, nullptr, nullptr,
         GC::create_function(heap(), GC::captures(GC::Ref { *this }, stop_hosting_after_unload, on_complete), [](auto& navigable, auto& stop_hosting_after_unload, auto& on_complete) {
             if (auto active_document = navigable->active_document()) {

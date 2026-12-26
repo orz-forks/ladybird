@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<script src="../../include.js"></script>
+<script>
+    // The UI process has an iframe's document unloaded before a document in another process replaces it. If a script
+    // removes the iframe at that time, the document is still to be unloaded first. What its unload handlers do would
+    // otherwise reach the UI process when the document is no longer there, and count as misbehavior.
+    promiseTest(async () => {
+        const server = httpTestServer();
+        const nextUrl = new URL(
+            await server.createEcho("GET", "/next", {
+                status: 200,
+                headers: { "Content-Type": "text/html" },
+                body: "<!DOCTYPE html>next",
+                delay_ms: 100,
+            })
+        );
+        nextUrl.hostname = uniqueLocalhostHostname("removed-iframe-next");
+
+        const iframe = document.createElement("iframe");
+        iframe.srcdoc = "<!DOCTYPE html><body>first</body>";
+        const loaded = new Promise(resolve => (iframe.onload = resolve));
+        document.body.append(iframe);
+        await loaded;
+
+        const events = [];
+        const iframeWindow = iframe.contentWindow;
+        const iframeDocument = iframe.contentDocument;
+        for (const type of ["pagehide", "unload"]) {
+            iframeWindow.addEventListener(type, () => {
+                events.push(type);
+                iframeDocument.body.append(iframeDocument.createElement("iframe"));
+            });
+        }
+
+        iframeWindow.location.href = nextUrl;
+        await server.waitForRequest(server.echoURL("/next"));
+
+        // The UI process asks for the unload while this script runs.
+        const end = performance.now() + 1000;
+        while (performance.now() < end);
+        iframe.remove();
+
+        const treeIsEmpty = () => internals.dumpSiteIsolationProcessTree().trim() === "WebContent#0";
+        if (!(await waitForCondition(treeIsEmpty))) println("the removed iframe is still in the tab's tree");
+        println(internals.dumpSiteIsolationProcessTree().trimEnd());
+        println(`events: ${events.join(", ")}`);
+    });
+</script>
